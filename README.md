@@ -1,17 +1,23 @@
 # Desktop Launcher
 
-Launcher Android bergaya **iPadOS / macOS**: modern, rounded, kaca.
+Launcher Android gabungan **iOS + Samsung DeX**.
 
-## Fitur
-- **Dock mengambang** ala macOS: ikon membesar mengikuti jari (magnification), memantul saat app dibuka, titik untuk app yang dibuka, geser ke bawah untuk menyembunyikan (handle untuk menampilkan)
-- **Launchpad** layar penuh: latar home di-blur, pencarian pill, grid semua app (swipe ke atas di home atau ikon Launchpad)
-- **Widget iPad**: Kalender, cincin Baterai, Jam (saat layar lebar)
-- **Control Center** gaya iOS: Wi-Fi, Bluetooth, Internet, Notifikasi, Volume, Tampilan, Wallpaper, dll.
-- Menu konteks: buka, **buka di jendela (freeform dipaksa)**, simpan di Dock, tambah ke Layar Utama, info, uninstall
-- Mendukung `SECONDARY_HOME` untuk display eksternal
+## Tampilan
+- **Taskbar ala DeX**: penuh di bawah (menutup area navigasi), tombol Aplikasi, app yang disematkan/terbuka dengan garis indikator, tray Wi-Fi/baterai, lonceng dengan badge jumlah notifikasi, jam + tanggal
+- **Ikon squircle ala iOS**: semua ikon dipotong ke bentuk superellipse yang seragam
+- **Material iOS** terang/gelap mengikuti mode sistem
+- **Widget iOS**: jam analog (detik oranye), kalender, cincin baterai. Portrait di atas, landscape di kanan (ikon desktop di kiri seperti DeX)
+
+## Panel
+- **Drawer DeX** rounded di tengah: pencarian iOS, baris *Saran* (app terakhir), grid semua app; wallpaper diblur bila didukung ROM
+- **Notifikasi**: kartu iOS, ketuk untuk membuka, geser untuk hapus, *Hapus semua* (perlu izin akses notifikasi)
+- **Control Center iOS**: mode pesawat, data, Wi-Fi, Bluetooth, senter (langsung), rotasi otomatis, slider kecerahan & volume, Jangan Ganggu
+
+## Lainnya
+- Tahan ikon: buka, buka di jendela (freeform dipaksa), sematkan, tambah ke layar utama, info, hapus
+- Geser taskbar ke bawah untuk menyembunyikan; ketuk handle untuk menampilkan
+- Geser ke atas di home = drawer, geser ke bawah = notifikasi
+- `SECONDARY_HOME` untuk display eksternal
 
 ## Build
-GitHub Actions (`.github/workflows/build.yml`) → artifact `Desktop-Launcher-apk`.
-
-## Mode jendela
-Opsi pengembang → aktifkan **jendela bentuk bebas** + **paksa aktivitas dapat diubah ukurannya**, lalu restart.
+GitHub Actions → artifact `Desktop-Launcher-apk`.
