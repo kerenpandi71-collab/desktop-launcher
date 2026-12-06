@@ -42,45 +42,49 @@ class RingView(ctx: Context) : View(ctx) {
     }
 }
 
-/** iOS-style analog clock face. */
+/** Samsung DeX style analog clock: dark navy face, minute ticks, blue seconds hand. */
 class AnalogClockView(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
-    private val num = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
 
     override fun onDraw(canvas: Canvas) {
         val size = minOf(width, height).toFloat()
+        if (size <= 0f) return
         val cx = width / 2f
         val cy = height / 2f
         val r = size / 2f
         p.style = Paint.Style.FILL
-        p.color = if (Ui.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()
+        p.shader = android.graphics.RadialGradient(cx - r * 0.3f, cy - r * 0.3f, r * 1.4f,
+            0xFF2A3647.toInt(), 0xFF131B26.toInt(), android.graphics.Shader.TileMode.CLAMP)
         canvas.drawCircle(cx, cy, r, p)
-        num.color = Ui.TEXT
-        num.textSize = r * 0.2f
-        for (i in 1..12) {
-            val a = Math.toRadians(i * 30.0 - 90)
-            val x = cx + (r * 0.76f) * cos(a).toFloat()
-            val y = cy + (r * 0.76f) * sin(a).toFloat() - (num.descent() + num.ascent()) / 2f
-            canvas.drawText(i.toString(), x, y, num)
+        p.shader = null
+        p.style = Paint.Style.STROKE
+        for (i in 0 until 60) {
+            val a = Math.toRadians(i * 6.0 - 90)
+            val major = i % 5 == 0
+            val quarter = i % 15 == 0
+            val inner = r * (if (quarter) 0.80f else if (major) 0.86f else 0.90f)
+            val outer = r * 0.95f
+            p.strokeWidth = r * (if (quarter) 0.022f else if (major) 0.012f else 0.006f)
+            p.color = if (quarter) 0xFFFFFFFF.toInt() else if (major) 0xCCFFFFFF.toInt() else 0x66FFFFFF
+            canvas.drawLine(cx + inner * cos(a).toFloat(), cy + inner * sin(a).toFloat(),
+                cx + outer * cos(a).toFloat(), cy + outer * sin(a).toFloat(), p)
         }
         val cal = Calendar.getInstance()
         val s = cal.get(Calendar.SECOND)
         val m = cal.get(Calendar.MINUTE) + s / 60f
         val h = cal.get(Calendar.HOUR) + m / 60f
-        fun hand(angleDeg: Float, len: Float, width: Float, color: Int, tail: Float = 0f) {
+        fun hand(angleDeg: Float, len: Float, w: Float, color: Int, tail: Float = 0f) {
             val a = Math.toRadians(angleDeg - 90.0)
-            p.color = color; p.strokeWidth = width; p.style = Paint.Style.STROKE
-            canvas.drawLine(
-                cx - tail * cos(a).toFloat(), cy - tail * sin(a).toFloat(),
-                cx + len * cos(a).toFloat(), cy + len * sin(a).toFloat(), p
-            )
+            p.color = color; p.strokeWidth = w
+            canvas.drawLine(cx - tail * cos(a).toFloat(), cy - tail * sin(a).toFloat(),
+                cx + len * cos(a).toFloat(), cy + len * sin(a).toFloat(), p)
         }
-        hand(h * 30f, r * 0.45f, r * 0.075f, Ui.TEXT)
-        hand(m * 6f, r * 0.66f, r * 0.055f, Ui.TEXT)
-        hand(s * 6f, r * 0.72f, r * 0.022f, Ui.ORANGE, r * 0.14f)
+        hand(h * 30f, r * 0.48f, r * 0.04f, 0xFFF2F4F8.toInt())
+        hand(m * 6f, r * 0.70f, r * 0.028f, 0xFFF2F4F8.toInt())
+        hand(s * 6f, r * 0.80f, r * 0.012f, 0xFF4C8DF6.toInt(), r * 0.12f)
         p.style = Paint.Style.FILL
-        p.color = Ui.ORANGE
-        canvas.drawCircle(cx, cy, r * 0.05f, p)
+        p.color = 0xFF4C8DF6.toInt()
+        canvas.drawCircle(cx, cy, r * 0.03f, p)
     }
 }
 

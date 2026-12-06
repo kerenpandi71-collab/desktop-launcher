@@ -1,44 +1,62 @@
 package com.kerenpandi.desktop
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.accessibilityservice.AccessibilityService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
+import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.format.DateUtils
+import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.WindowManager
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
@@ -56,7 +74,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
-import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.text.SimpleDateFormat
@@ -66,12 +83,30 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class SysApp(val id: String, val label: String, val res: Int) {
+    val key: String get() = "sys:$id"
+}
 
 class MainActivity : Activity() {
 
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-    private val BAR_H = 54
+    private val REQ_BIND = 41
+    private val REQ_CONFIG = 42
+    private val REQ_STORAGE = 43
+
+    private val sysApps = listOf(
+        SysApp("mirroring", "Mirroring", R.drawable.sys_mirroring),
+        SysApp("audio", "Audio", R.drawable.sys_audio),
+        SysApp("call", "Call", R.drawable.sys_call),
+        SysApp("contacts", "Contacts", R.drawable.sys_contacts),
+        SysApp("sms", "SMS", R.drawable.sys_sms),
+        SysApp("settings", "Settings", R.drawable.sys_settings),
+        SysApp("help", "Help", R.drawable.sys_help),
+        SysApp("widgets", "Widgets", R.drawable.sys_widgets),
+    )
 
     private lateinit var prefs: Prefs
     private val io = Executors.newSingleThreadExecutor()
@@ -80,27 +115,30 @@ class MainActivity : Activity() {
     private var appMap: Map<String, AppInfo> = emptyMap()
     private val running = linkedSetOf<String>()
 
+    private lateinit var awm: AppWidgetManager
+    private lateinit var host: AppWidgetHost
+    private var pendingWidgetId = -1
+
+    /** design pixel (1920x1080 reference) -> real pixels */
+    private var k = 1f
+    private fun u(px: Number): Int = max(1, (px.toFloat() * k).roundToInt())
+    private fun TextView.px(design: Number) {
+        val minPx = 9f * resources.displayMetrics.scaledDensity
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, max(design.toFloat() * k, minPx))
+    }
+
     private lateinit var root: FrameLayout
-    private lateinit var homeLayer: LinearLayout
-    private lateinit var widgetBox: LinearLayout
+    private var built = false
+    private var landscape = true
     private lateinit var clockFace: AnalogClockView
-    private lateinit var calDay: TextView
-    private lateinit var calNum: TextView
-    private lateinit var calSub: TextView
-    private lateinit var ring: RingView
-    private lateinit var ringSub: TextView
-    private lateinit var batteryWidget: View
     private lateinit var desktopList: RecyclerView
-    private lateinit var desktopAdapter: AppAdapter
+    private lateinit var widgetCol: LinearLayout
 
     private lateinit var scrim: View
-    private lateinit var drawer: LinearLayout
-    private lateinit var search: EditText
-    private lateinit var suggestLabel: TextView
-    private lateinit var suggestList: RecyclerView
-    private lateinit var suggestAdapter: AppAdapter
+    private lateinit var drawer: FrameLayout
     private lateinit var drawerGrid: RecyclerView
-    private lateinit var drawerAdapter: AppAdapter
+    private lateinit var drawerAdapter: DrawerAdapter
+    private lateinit var search: EditText
 
     private lateinit var notifPanel: LinearLayout
     private lateinit var notifDate: TextView
@@ -114,29 +152,44 @@ class MainActivity : Activity() {
     private lateinit var brightness: SliderView
     private lateinit var volume: SliderView
 
-    private lateinit var taskbar: LinearLayout
-    private lateinit var taskList: RecyclerView
-    private lateinit var taskAdapter: AppAdapter
+    private lateinit var taskbar: FrameLayout
+    private lateinit var handle: FrameLayout
+    private lateinit var notifIcon: ImageView
+    private lateinit var notifIcon2: ImageView
     private lateinit var badge: TextView
     private lateinit var trayBattery: TextView
     private lateinit var trayTime: TextView
     private lateinit var trayDate: TextView
-    private lateinit var handle: FrameLayout
+    private lateinit var mediaArt: ImageView
+    private lateinit var mediaTitle: TextView
+    private lateinit var mediaArtist: TextView
+    private lateinit var mediaPlay: ImageView
 
     private var navBottom = 0
     private var statusTop = 0
+    private var insetL = 0
+    private var insetR = 0
     private var imeBottom = 0
-    private var lastW = 0
-    private var lastH = 0
+    private var lastSig = ""
     private var batteryLevel = -1
     private var charging = false
     private var torchOn = false
     private var torchId: String? = null
     private var resumed = false
 
+    private var msm: MediaSessionManager? = null
+    private var controller: MediaController? = null
+    private var mediaListening = false
+    private val mediaCb = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = updateMedia()
+        override fun onPlaybackStateChanged(state: PlaybackState?) = updateMedia()
+        override fun onSessionDestroyed() { controller = null; refreshSessions() }
+    }
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list -> pickController(list ?: emptyList()) }
+
     private val ticker = object : Runnable {
         override fun run() {
-            if (::clockFace.isInitialized) clockFace.invalidate()
+            if (built) clockFace.invalidate()
             if (resumed) main.postDelayed(this, 1000)
         }
     }
@@ -145,36 +198,44 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Ui.dark = isNight(resources.configuration)
+        Ui.dark = true
         if (Build.VERSION.SDK_INT >= 28) runCatching { HiddenApiBypass.addHiddenApiExemptions("Landroid/app/ActivityOptions;") }
         prefs = Prefs(this)
+        awm = AppWidgetManager.getInstance(this)
+        host = AppWidgetHost(applicationContext, 0x5DE)
+        msm = getSystemService(MediaSessionManager::class.java)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        buildUi()
+        root = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
         setContentView(root)
 
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             navBottom = bars.bottom
             statusTop = bars.top
-            imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            v.setPadding(bars.left, 0, bars.right, 0)
-            applySizes()
+            insetL = bars.left
+            insetR = bars.right
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            if (ime != imeBottom) { imeBottom = ime; if (built) layoutDrawer() }
+            scheduleBuild()
             insets
         }
-        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-            if (r - l != lastW || b - t != lastH) {
-                lastW = r - l; lastH = b - t
-                root.post { applySizes() }
-            }
-        }
-        if (prefs.taskbarHidden) {
-            taskbar.visibility = View.GONE
-            handle.visibility = View.VISIBLE
-        }
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleBuild() }
         setupTorch()
         registerReceivers()
-        NotifService.listener = { refreshNotifications() }
+        NotifService.listener = { refreshNotifications(); if (!mediaListening) setupMedia() }
         loadApps()
+        loadBlur()
+        maybeAskStorage()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runCatching { host.startListening() }
+    }
+
+    override fun onStop() {
+        runCatching { host.stopListening() }
+        super.onStop()
     }
 
     override fun onResume() {
@@ -184,6 +245,8 @@ class MainActivity : Activity() {
         main.post(ticker)
         updateClock()
         refreshNotifications()
+        setupMedia()
+        if (WallBlur.bitmap == null && Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) loadBlur()
     }
 
     override fun onPause() {
@@ -193,7 +256,7 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (isNight(newConfig) != Ui.dark) recreate()
+        scheduleBuild()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -208,14 +271,15 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         NotifService.listener = null
+        runCatching { msm?.removeOnActiveSessionsChangedListener(sessionsListener) }
+        runCatching { controller?.unregisterCallback(mediaCb) }
         runCatching { unregisterReceiver(timeReceiver) }
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(pkgReceiver) }
+        runCatching { unregisterReceiver(wallReceiver) }
         io.shutdownNow()
         super.onDestroy()
     }
-
-    private fun isNight(c: Configuration) = (c.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     // ================= helpers =================
 
@@ -231,10 +295,15 @@ class MainActivity : Activity() {
         }
     }
 
+    /** text sized in design pixels */
+    private fun dtext(design: Number, color: Int, weight: Int = 0) = text(12f, color, weight).apply { px(design) }
+
     private fun iconView(res: Int, tint: Int) = ImageView(this).apply {
         setImageResource(res)
         imageTintList = ColorStateList.valueOf(tint)
     }
+
+    private fun plainIcon(res: Int) = ImageView(this).apply { setImageResource(res) }
 
     private fun pressScale(v: View, to: Float = 0.95f) {
         v.setOnTouchListener { view, e ->
@@ -251,108 +320,401 @@ class MainActivity : Activity() {
 
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
 
-    // ================= UI =================
+    private fun flp(w: Int, h: Int, g: Int = Gravity.NO_GRAVITY) = FrameLayout.LayoutParams(w, h, g)
 
-    private fun buildUi() {
-        root = FrameLayout(this)
-
-        homeLayer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        widgetBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        buildWidgets()
-        desktopAdapter = AppAdapter(AppAdapter.DESK, { a, v -> launch(a, v, false) }, { a, v -> appMenu(a, v) })
-        desktopList = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@MainActivity, 4)
-            adapter = desktopAdapter
-            clipToPadding = false
-            overScrollMode = View.OVER_SCROLL_NEVER
+    private fun roundClip(v: View, radius: Float) {
+        v.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
         }
-        homeLayer.addView(widgetBox)
-        homeLayer.addView(desktopList)
-        root.addView(homeLayer, FrameLayout.LayoutParams(MATCH, MATCH))
-        setupHomeGestures()
+        v.clipToOutline = true
+    }
 
+    private fun glass(v: View, tint: Int, radius: Number, stroke: Int = 0x24FFFFFF) {
+        v.background = GlassDrawable(v, tint, radius.toFloat(), stroke, max(1f, k * 1.2f))
+    }
+
+    private fun tap(v: View, rippleRadius: Int = 0, action: () -> Unit) {
+        val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = rippleRadius.toFloat() }
+        v.foreground = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, mask)
+        v.isClickable = true
+        v.setOnClickListener { action() }
+    }
+
+    // ================= building =================
+
+    private fun scheduleBuild() {
+        root.removeCallbacks(buildRunnable)
+        root.post(buildRunnable)
+    }
+
+    private val buildRunnable = Runnable {
+        val w = root.width
+        val h = root.height
+        if (w <= 0 || h <= 0) return@Runnable
+        val sig = "$w x $h $statusTop $navBottom $insetL $insetR"
+        if (sig == lastSig && built) return@Runnable
+        lastSig = sig
+        rebuild()
+    }
+
+    private fun rebuild() {
+        val w = root.width
+        val h = root.height
+        landscape = w >= h
+        val base = if (landscape) min(w / 1920f, h / 1080f) else min(w / 1080f, h / 1920f)
+        val d = resources.displayMetrics.density
+        k = base.coerceIn(d * 0.5f, d * 1.3f)
+        val drawerOpen = built && drawer.visibility == View.VISIBLE
+        root.removeAllViews()
+        buildUi(w, h)
+        built = true
+        refreshDesktop()
+        filterDrawer()
+        renderWidgets()
+        updateClock()
+        updateBattery()
+        refreshNotifications()
+        updateMedia()
+        if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
+        if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
+    }
+
+    private fun buildUi(w: Int, h: Int) {
+        val left = insetL
+        val right = insetR
+        val usableW = w - left - right
+
+        // touch layer for home gestures
+        val homeTouch = View(this)
+        root.addView(homeTouch, flp(MATCH, MATCH))
+        setupHomeGestures(homeTouch)
+
+        // ---- search pills (top-left) ----
+        val pillW = if (landscape) min(u(730), (usableW * 0.42f).toInt()) else usableW - u(80)
+        val pillH = u(60)
+        val pill1Top = statusTop + u(30)
+        val pill2Top = pill1Top + u(144)
+        root.addView(googlePill(), flp(pillW, pillH).apply { leftMargin = left + u(40); topMargin = pill1Top })
+        root.addView(perplexityPill(), flp(pillW, pillH).apply { leftMargin = left + u(40); topMargin = pill2Top })
+
+        val barH = u(50)
+        val barBottom = navBottom + u(10)
+        val barTop = h - barBottom - u(60)
+
+        // ---- analog clock ----
+        clockFace = AnalogClockView(this).apply {
+            elevation = u(6).toFloat()
+            setOnClickListener { openIntent(Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)) }
+            setOnLongClickListener { homeMenu(root.width / 2, root.height / 3); true }
+        }
+        val clockSize: Int
+        val clockTop: Int
+        if (landscape) {
+            clockSize = max(u(120), min(u(310), ((h - statusTop) * 0.32f).toInt()))
+            clockTop = pill1Top + u(28)
+            root.addView(clockFace, flp(clockSize, clockSize, Gravity.TOP or Gravity.END).apply { rightMargin = right + u(248); topMargin = clockTop })
+        } else {
+            clockSize = min(u(310), (usableW * 0.36f).toInt())
+            clockTop = pill2Top + pillH + u(56)
+            root.addView(clockFace, flp(clockSize, clockSize, Gravity.TOP or Gravity.END).apply { rightMargin = right + u(60); topMargin = clockTop })
+        }
+
+        // ---- widgets column (right) ----
+        widgetCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        val wTop = clockTop + clockSize + u(36)
+        val wW = if (landscape) min(u(460), (usableW * 0.26f).toInt()) else min(u(520), (usableW * 0.48f).toInt())
+        val widgetScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(widgetCol, FrameLayout.LayoutParams(MATCH, WRAP))
+        }
+        root.addView(widgetScroll, flp(wW, max(0, barTop - wTop - u(16)), Gravity.TOP or Gravity.END).apply { rightMargin = right + u(if (landscape) 40 else 40); topMargin = wTop })
+
+        // ---- desktop icons: 2 columns, left ----
+        val deskTop = if (landscape) pill2Top + pillH + max(u(20), min(u(200), ((h - pill2Top) * 0.2f).toInt()))
+        else pill2Top + pillH + u(40)
+        desktopList = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@MainActivity, 2)
+            adapter = DesktopAdapter()
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
+        root.addView(desktopList, flp(u(316), max(0, barTop - deskTop - u(8))).apply { leftMargin = left + u(8); topMargin = deskTop })
+
+        // scrim (no darkening, like the reference) closes panels on outside tap
         scrim = View(this).apply {
-            setBackgroundColor(0x40000000)
-            alpha = 0f
+            setBackgroundColor(Color.TRANSPARENT)
             visibility = View.GONE
             setOnClickListener { closeAll() }
         }
-        root.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(scrim, flp(MATCH, MATCH))
 
-        buildDrawer()
+        buildDrawer(w, h, pill2Top, barTop)
         buildNotifPanel()
         buildQs()
-        buildTaskbar()
+        glass(notifPanel, 0xB81A2633.toInt(), dp(26))
+        glass(qsPanel, 0xB81A2633.toInt(), dp(26))
+        (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = min(dp(380), usableW - dp(20)); it.height = max(dp(220), min(dp(560), barTop - statusTop - u(24)))
+            it.bottomMargin = h - barTop + u(14); it.rightMargin = right + u(30)
+        }
+        (qsPanel.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = min(dp(350), usableW - dp(20)); it.bottomMargin = h - barTop + u(14); it.rightMargin = right + u(30)
+        }
+        buildTaskbar(usableW, barH, barBottom)
         buildHandle()
     }
 
-    // ---------- widgets (iOS) ----------
+    // ---------- pills ----------
 
-    private fun widgetCard() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = ripple(Ui.CARD, 24)
-        elevation = dp(3).toFloat()
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-        pressScale(this)
+    private fun pillBase(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(u(20), 0, u(22), 0)
+        glass(this, 0x8CD3D9E2.toInt(), u(30), 0x40FFFFFF)
+        elevation = u(2).toFloat()
     }
 
-    private fun buildWidgets() {
-        val clock = widgetCard().apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setOnClickListener { openIntent(Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)) }
-        }
-        clockFace = AnalogClockView(this)
-        clock.addView(clockFace, lp(MATCH, MATCH))
-
-        val cal = widgetCard().apply { setOnClickListener { openCalendar() } }
-        calDay = text(12f, Ui.RED, 2).apply { letterSpacing = 0.06f }
-        calNum = text(46f, Ui.TEXT, 3)
-        calSub = text(12f, Ui.TEXT2, 1).apply { maxLines = 2 }
-        cal.addView(calDay)
-        cal.addView(calNum, lp(WRAP, WRAP).apply { topMargin = dp(2) })
-        cal.addView(View(this), lp(1, 0, 1f))
-        cal.addView(calSub)
-
-        val bat = widgetCard().apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            setOnClickListener { openIntent(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
-        }
-        ring = RingView(this)
-        bat.addView(ring, lp(MATCH, 0, 1f))
-        ringSub = text(12f, Ui.TEXT2, 1).apply { gravity = Gravity.CENTER; text = "Baterai" }
-        bat.addView(ringSub, lp(MATCH, WRAP).apply { topMargin = dp(8) })
-        batteryWidget = bat
-
-        widgetBox.addView(clock)
-        widgetBox.addView(cal)
-        widgetBox.addView(bat)
+    private fun googlePill() = pillBase().apply {
+        addView(plainIcon(R.drawable.ic_google_g), lp(u(32), u(32)))
+        addView(dtext(19, 0xFF6F7680.toInt()).apply { text = "Search Google"; maxLines = 1 }, lp(0, WRAP, 1f).apply { leftMargin = u(16) })
+        val mic = plainIcon(R.drawable.ic_mic_g).apply { setPadding(u(4), u(4), u(4), u(4)) }
+        tap(mic, u(20)) { voiceSearch() }
+        addView(mic, lp(u(34), u(34)))
+        tap(this, u(30)) { googleSearch() }
     }
 
-    // ---------- app drawer (DeX layout, iOS material) ----------
+    private fun perplexityPill() = pillBase().apply {
+        addView(plainIcon(R.drawable.ic_perplexity), lp(u(30), u(30)))
+        addView(dtext(19, 0xFF6F7680.toInt()).apply { text = "Ask Perplexity AI"; maxLines = 1 }, lp(0, WRAP, 1f).apply { leftMargin = u(18) })
+        tap(this, u(30)) { openPerplexity() }
+    }
 
-    private fun buildDrawer() {
-        drawer = LinearLayout(this).apply {
+    private fun googleSearch() {
+        val g = Intent("android.search.action.GLOBAL_SEARCH").setPackage("com.google.android.googlequicksearchbox")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(g) }.isFailure) openIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")))
+    }
+
+    private fun voiceSearch() {
+        val v = Intent(RecognizerIntent.ACTION_VOICE_SEARCH_HANDS_FREE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(v) }.isFailure) {
+            if (runCatching { startActivity(Intent(RecognizerIntent.ACTION_WEB_SEARCH).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) googleSearch()
+        }
+    }
+
+    private fun openPerplexity() {
+        val i = packageManager.getLaunchIntentForPackage("ai.perplexity.app.android")
+        if (i != null) openIntent(i) else openIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.perplexity.ai")))
+    }
+
+    // ---------- desktop ----------
+
+    private inner class DesktopAdapter : RecyclerView.Adapter<DesktopAdapter.VH>() {
+        inner class VH(val box: LinearLayout, val icon: ImageView, val label: TextView, val badgeV: View) : RecyclerView.ViewHolder(box)
+        var keys: List<String> = emptyList()
+            set(v) { field = v; notifyDataSetChanged() }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val box = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(u(6), u(16), u(6), u(47))
+                layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+            }
+            val iconBox = FrameLayout(this@MainActivity).apply { clipChildren = false }
+            val icon = ImageView(this@MainActivity)
+            iconBox.addView(icon, flp(u(56), u(56)))
+            val b = FrameLayout(this@MainActivity).apply {
+                background = oval(Color.WHITE)
+                elevation = u(2).toFloat()
+                addView(View(this@MainActivity).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(max(1, u(2.5f)), 0xFF22B8CF.toInt()) } },
+                    flp(u(11), u(11), Gravity.CENTER))
+            }
+            iconBox.addView(b, flp(u(18), u(18), Gravity.BOTTOM or Gravity.END).apply { rightMargin = -u(6); bottomMargin = -u(4) })
+            box.addView(iconBox, lp(u(56), u(56)))
+            val label = dtext(13, Color.WHITE).apply {
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+                setShadowLayer(u(4).toFloat(), 0f, u(1).toFloat(), 0xB3000000.toInt())
+            }
+            box.addView(label, lp(MATCH, WRAP).apply { topMargin = u(10) })
+            box.background = ripple(Color.TRANSPARENT, 14, rippleColor = 0x33FFFFFF)
+            return VH(box, icon, label, b)
+        }
+
+        override fun onBindViewHolder(h: VH, position: Int) {
+            val key = keys[position]
+            val sys = sysApps.firstOrNull { it.key == key }
+            if (sys != null) {
+                h.icon.setImageResource(sys.res); h.label.text = sys.label; h.badgeV.visibility = View.VISIBLE
+                h.box.setOnClickListener { runSys(sys) }
+            } else {
+                val a = appMap[key] ?: return
+                h.icon.setImageBitmap(a.icon); h.label.text = a.label; h.badgeV.visibility = View.GONE
+                h.box.setOnClickListener { launch(a, h.icon, false) }
+            }
+            h.box.setOnLongClickListener {
+                val items = mutableListOf<Pair<String, () -> Unit>>()
+                val a = appMap[key]
+                if (a != null) {
+                    items += "Buka" to { launch(a, h.icon, false) }
+                    items += "Buka di jendela" to { launch(a, h.icon, true) }
+                }
+                items += "Hapus dari desktop" to { prefs.desktop = prefs.desktop - key; refreshDesktop() }
+                items += "Pindah ke awal" to { prefs.desktop = listOf(key) + (prefs.desktop - key); refreshDesktop() }
+                if (a != null) items += "Info aplikasi" to {
+                    openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
+                }
+                popup(h.box, items); true
+            }
+        }
+
+        override fun getItemCount() = keys.size
+    }
+
+    private fun refreshDesktop() {
+        if (!built) return
+        val keys = prefs.desktop.filter { it.startsWith("sys:") || appMap.containsKey(it) }
+        (desktopList.adapter as DesktopAdapter).keys = keys
+    }
+
+    private fun setupHomeGestures(v: View) {
+        val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); return true }
+            override fun onLongPress(e: MotionEvent) { homeMenu(e.x.toInt(), e.y.toInt()) }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (abs(velocityY) > abs(velocityX)) {
+                    if (velocityY < -1200) { openDrawer(false); return true }
+                    if (velocityY > 1500) { expandNotifications(); return true }
+                }
+                return false
+            }
+        })
+        v.setOnTouchListener { _, e -> gd.onTouchEvent(e) }
+    }
+
+    // ---------- app drawer (reference design) ----------
+
+    sealed class Row {
+        data class Header(val title: String, val first: Boolean) : Row()
+        data class Sys(val items: List<SysApp>) : Row()
+        object Divider : Row()
+        data class App(val app: AppInfo) : Row()
+    }
+
+    private inner class DrawerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        var rows: List<Row> = emptyList()
+            set(v) { field = v; notifyDataSetChanged() }
+
+        override fun getItemViewType(position: Int) = when (rows[position]) {
+            is Row.Header -> 0
+            is Row.Sys -> 1
+            Row.Divider -> 2
+            is Row.App -> 3
+        }
+
+        private fun cell(iconSize: Int): LinearLayout = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Ui.PANEL, 30, Ui.HAIR)
-            elevation = dp(28).toFloat()
-            setPadding(dp(18), dp(18), dp(18), dp(8))
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x2EFFFFFF)
+            addView(ImageView(this@MainActivity).apply { tag = "i"; elevation = u(3).toFloat() }, lp(iconSize, iconSize))
+            addView(dtext(15, 0xFFF4F6F9.toInt()).apply {
+                tag = "l"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+                setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
+            }, lp(MATCH, WRAP).apply { topMargin = u(12) })
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val v: View = when (viewType) {
+                0 -> dtext(14, 0xFFD3DBE4.toInt(), 2).apply { letterSpacing = 0.08f }
+                1 -> LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(u(19), 0, 0, 0) }
+                2 -> FrameLayout(this@MainActivity).apply {
+                    setPadding(u(21), u(30), u(21), 0)
+                    addView(View(this@MainActivity).apply { setBackgroundColor(0x2EFFFFFF) }, flp(MATCH, max(1, u(1.5f))))
+                }
+                else -> cell(u(65)).apply { setPadding(u(6), u(22), u(6), u(36)) }
+            }
+            v.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+            return object : RecyclerView.ViewHolder(v) {}
+        }
+
+        override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
+            when (val r = rows[position]) {
+                is Row.Header -> (h.itemView as TextView).apply {
+                    text = r.title
+                    setPadding(u(21), u(if (r.first) 26 else 26), u(21), u(if (r.first) 20 else 2))
+                }
+                is Row.Sys -> (h.itemView as LinearLayout).apply {
+                    removeAllViews()
+                    r.items.forEach { s ->
+                        val c = cell(u(65)).apply { setPadding(0, u(3), 0, u(6)) }
+                        (c.findViewWithTag<ImageView>("i")).setImageResource(s.res)
+                        (c.findViewWithTag<TextView>("l")).apply { text = s.label; (layoutParams as LinearLayout.LayoutParams).topMargin = u(10) }
+                        c.setOnClickListener { runSys(s) }
+                        c.setOnLongClickListener {
+                            popup(c, listOf(
+                                "Buka" to { runSys(s) },
+                                (if (s.key in prefs.desktop) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(s.key) },
+                            )); true
+                        }
+                        addView(c, lp(u(110), WRAP))
+                    }
+                }
+                Row.Divider -> {}
+                is Row.App -> {
+                    val a = r.app
+                    val c = h.itemView as LinearLayout
+                    c.findViewWithTag<ImageView>("i").setImageBitmap(a.icon)
+                    c.findViewWithTag<TextView>("l").text = a.label
+                    c.contentDescription = a.label
+                    c.setOnClickListener { launch(a, c.findViewWithTag("i"), false) }
+                    c.setOnLongClickListener { appMenu(a, c); true }
+                }
+            }
+        }
+
+        override fun getItemCount() = rows.size
+    }
+
+    private fun buildDrawer(w: Int, h: Int, pill2Top: Int, barTop: Int) {
+        val usableW = w - insetL - insetR
+        drawer = FrameLayout(this).apply {
             visibility = View.GONE
             isClickable = true
+            elevation = u(24).toFloat()
+            clipChildren = true
         }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        glass(drawer, 0x8C24405A.toInt(), u(28), 0x2EFFFFFF)
+        roundClip(drawer, u(28).toFloat())
+
+        drawerAdapter = DrawerAdapter()
+        drawerGrid = RecyclerView(this).apply {
+            adapter = drawerAdapter
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+            setPadding(u(15), 0, u(15), u(120))
+        }
+        drawer.addView(drawerGrid, flp(MATCH, MATCH))
+
+        // floating search pill
+        val sp = FrameLayout(this).apply { elevation = u(8).toFloat() }
+        glass(sp, 0xC21E2C3A.toInt(), u(32), 0x33FFFFFF)
+        sp.addView(iconView(R.drawable.ic_search, 0xFFE6EBF0.toInt()), flp(u(24), u(24), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = u(26) })
         search = EditText(this).apply {
-            hint = "Cari"
-            setHintTextColor(Ui.TEXT2)
-            setTextColor(Ui.TEXT)
-            textSize = 16f
+            hint = "Search apps"
+            setHintTextColor(0xFFC9D1DA.toInt())
+            setTextColor(Color.WHITE)
+            px(18)
             setSingleLine(true)
+            background = null
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(Ui.FILL, 12)
-            setPadding(dp(38), 0, dp(12), 0)
+            setPadding(u(66), 0, u(70), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ ->
-                drawerAdapter.items.firstOrNull()?.let { launch(it, null, false) }
+                drawerAdapter.rows.firstNotNullOfOrNull { (it as? Row.App)?.app }?.let { launch(it, null, false) }
                 true
             }
             addTextChangedListener(object : TextWatcher {
@@ -361,45 +723,530 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: Editable?) { filterDrawer() }
             })
         }
-        val sbox = FrameLayout(this)
-        sbox.addView(search, FrameLayout.LayoutParams(MATCH, dp(40)))
-        sbox.addView(iconView(R.drawable.ic_search, Ui.TEXT2),
-            FrameLayout.LayoutParams(dp(17), dp(17), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = dp(12) })
-        header.addView(sbox, lp(0, dp(40), 1f))
-        header.addView(roundIcon(R.drawable.ic_settings, "Pengaturan") { openSettings(Settings.ACTION_SETTINGS) }, lp(dp(40), dp(40)).apply { leftMargin = dp(10) })
-        header.addView(roundIcon(R.drawable.ic_power, "Daya") { powerMenu() }, lp(dp(40), dp(40)).apply { leftMargin = dp(8) })
-        drawer.addView(header)
+        sp.addView(search, flp(MATCH, MATCH))
+        val more = iconView(R.drawable.ic_more, 0xFFE6EBF0.toInt()).apply { setPadding(u(8), u(8), u(8), u(8)) }
+        tap(more, u(20)) { drawerMenu(more) }
+        sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
 
-        suggestLabel = text(13f, Ui.TEXT2, 1).apply { text = "SARAN"; letterSpacing = 0.05f }
-        drawer.addView(suggestLabel, lp(WRAP, WRAP).apply { topMargin = dp(16); leftMargin = dp(4) })
-        suggestAdapter = AppAdapter(AppAdapter.DRAWER, { a, v -> launch(a, v, false) }, { a, v -> appMenu(a, v) })
-        suggestList = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@MainActivity, 5)
-            adapter = suggestAdapter
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isNestedScrollingEnabled = false
-        }
-        drawer.addView(suggestList, lp(MATCH, WRAP).apply { topMargin = dp(4) })
-        drawer.addView(View(this).apply { setBackgroundColor(Ui.SEP) }, lp(MATCH, 1).apply { topMargin = dp(4); bottomMargin = dp(6) })
-
-        drawerAdapter = AppAdapter(AppAdapter.DRAWER, { a, v -> launch(a, v, false) }, { a, v -> appMenu(a, v) })
-        drawerGrid = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@MainActivity, 5)
-            adapter = drawerAdapter
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(24))
-            clipToPadding = false
-        }
-        drawer.addView(drawerGrid, lp(MATCH, 0, 1f))
-        root.addView(drawer, FrameLayout.LayoutParams(dp(600), dp(520), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        drawer.addView(sp, flp(100, u(64), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(35) })
+        drawerTop = if (h - statusTop < u(900)) statusTop + u(18) else pill2Top
+        drawerBarTop = barTop
+        layoutDrawer()
     }
 
-    private fun roundIcon(res: Int, desc: String, action: () -> Unit) = FrameLayout(this).apply {
-        contentDescription = desc
-        background = ripple(Ui.FILL, 20)
-        addView(iconView(res, Ui.TEXT), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-        setOnClickListener { action() }
+    private var drawerTop = 0
+    private var drawerBarTop = 0
+
+    private fun layoutDrawer() {
+        val w = root.width - insetL - insetR
+        val h = root.height
+        val dw = if (landscape) max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40)) else w - u(40)
+        val bottomMargin = max(h - drawerBarTop + u(23), imeBottom + u(12))
+        val dh = max(u(260), h - drawerTop - bottomMargin)
+        (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomMargin; drawer.layoutParams = it }
+        val sp = drawer.getChildAt(1)
+        (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); sp.layoutParams = it }
+        val cols = max(3, min(10, (dw - u(30)) / u(136)))
+        val glm = GridLayoutManager(this, cols)
+        glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int) = if (drawerAdapter.rows.getOrNull(position) is Row.App) 1 else cols
+        }
+        drawerGrid.layoutManager = glm
+    }
+
+    private fun filterDrawer() {
+        if (!built) return
+        val q = search.text.toString().trim().lowercase()
+        val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
+        val rows = mutableListOf<Row>()
+        if (q.isEmpty()) {
+            rows += Row.Header("SYSTEM APPS", true)
+            rows += Row.Sys(sysApps)
+            rows += Row.Divider
+            rows += Row.Header("USER APPS", false)
+            sorted.forEach { rows += Row.App(it) }
+        } else {
+            val s = sysApps.filter { it.label.lowercase().contains(q) }
+            if (s.isNotEmpty()) { rows += Row.Header("SYSTEM APPS", true); rows += Row.Sys(s) }
+            rows += Row.Header("USER APPS", s.isEmpty())
+            sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }.forEach { rows += Row.App(it) }
+        }
+        drawerAdapter.rows = rows
+    }
+
+    private fun drawerMenu(anchor: View) {
+        popup(anchor, listOf(
+            (if (prefs.sortDesc) "Urutkan A–Z" else "Urutkan Z–A") to { prefs.sortDesc = !prefs.sortDesc; filterDrawer() },
+            "Tambah widget" to { closeAll(); pickWidget() },
+            "Ganti wallpaper" to { pickWallpaper() },
+            "Efek kaca (blur wallpaper)" to { enableGlass() },
+            "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
+        ))
+    }
+
+    // ---------- system apps ----------
+
+    private fun runSys(s: SysApp) {
+        when (s.id) {
+            "mirroring" -> if (runCatching { startActivity(Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure)
+                openSettings(Settings.ACTION_WIRELESS_SETTINGS)
+            "audio" -> openSettings(Settings.ACTION_SOUND_SETTINGS)
+            "call" -> openIntent(Intent(Intent.ACTION_DIAL))
+            "contacts" -> openIntent(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CONTACTS))
+            "sms" -> openIntent(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
+            "settings" -> openSettings(Settings.ACTION_SETTINGS)
+            "help" -> helpDialog()
+            "widgets" -> { closeAll(); pickWidget() }
+        }
+        if (s.id != "widgets" && s.id != "help") closeAll()
+    }
+
+    private fun dialogTheme() = android.R.style.Theme_DeviceDefault_Dialog_Alert
+
+    private fun helpDialog() {
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Bantuan Desktop Launcher")
+            .setMessage(
+                "• Tombol grid di tengah taskbar membuka daftar aplikasi.\n" +
+                "• Tahan ikon: buka di jendela, tambah ke desktop, info, hapus.\n" +
+                "• Tombol ≡ ○ ‹ = Recent, Home, Kembali (aktifkan aksesibilitas Desktop Launcher).\n" +
+                "• Ikon notifikasi, baterai, gear dan jam membuka panel notifikasi / kontrol.\n" +
+                "• Tombol ⤡ di kanan menyembunyikan taskbar; ketuk garis bawah untuk menampilkan.\n" +
+                "• Media player di taskbar butuh izin akses notifikasi.\n" +
+                "• Tahan area kosong untuk widget & wallpaper."
+            )
+            .setPositiveButton("Oke", null)
+            .show()
+    }
+
+    // ---------- widgets ----------
+
+    private fun pickWidget() {
+        val providers = runCatching { awm.installedProviders }.getOrDefault(emptyList())
+            .sortedBy { it.loadLabel(packageManager).lowercase() }
+        if (providers.isEmpty()) { toast("Tidak ada widget"); return }
+        val labels = providers.map { p ->
+            val appName = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p.provider.packageName, 0)).toString() }.getOrDefault("")
+            "${p.loadLabel(packageManager)}  ·  $appName"
+        }.toTypedArray()
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Pilih widget")
+            .setItems(labels) { _, which -> bindWidget(providers[which]) }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun bindWidget(info: AppWidgetProviderInfo) {
+        val id = host.allocateAppWidgetId()
+        pendingWidgetId = id
+        val ok = runCatching { awm.bindAppWidgetIdIfAllowed(id, info.provider) }.getOrDefault(false)
+        if (ok) configureOrAdd(id, info)
+        else {
+            val i = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+            runCatching { startActivityForResult(i, REQ_BIND) }
+                .onFailure { host.deleteAppWidgetId(id); toast("Tidak bisa memasang widget") }
+        }
+    }
+
+    private fun configureOrAdd(id: Int, info: AppWidgetProviderInfo?) {
+        if (info?.configure != null) {
+            runCatching { host.startAppWidgetConfigureActivityForResult(this, id, 0, REQ_CONFIG, null) }
+                .onFailure { commitWidget(id) }
+        } else commitWidget(id)
+    }
+
+    private fun commitWidget(id: Int) {
+        prefs.widgets = prefs.widgets + id.toString()
+        renderWidgets()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val id = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) ?: pendingWidgetId
+        when (requestCode) {
+            REQ_BIND -> if (resultCode == RESULT_OK) configureOrAdd(id, awm.getAppWidgetInfo(id)) else host.deleteAppWidgetId(id)
+            REQ_CONFIG -> if (resultCode == RESULT_OK) commitWidget(id) else host.deleteAppWidgetId(id)
+        }
+    }
+
+    private fun renderWidgets() {
+        if (!built) return
+        widgetCol.removeAllViews()
+        val ids = prefs.widgets.mapNotNull { it.toIntOrNull() }
+        ids.forEach { id ->
+            val info = awm.getAppWidgetInfo(id) ?: return@forEach
+            val hv = runCatching { host.createView(applicationContext, id, info) }.getOrNull() ?: return@forEach
+            val frame = WidgetFrame(this) {
+                popup(it, listOf(
+                    "Hapus widget" to {
+                        host.deleteAppWidgetId(id)
+                        prefs.widgets = prefs.widgets - id.toString()
+                        renderWidgets()
+                    },
+                    "Pindah ke atas" to { prefs.widgets = listOf(id.toString()) + (prefs.widgets - id.toString()); renderWidgets() },
+                ))
+            }
+            glass(frame, 0x6624313D, u(24), 0x24FFFFFF)
+            roundClip(frame, u(24).toFloat())
+            frame.addView(hv, flp(MATCH, MATCH))
+            val hgt = max(u(150), info.minHeight)
+            widgetCol.addView(frame, lp(MATCH, hgt).apply { bottomMargin = u(20) })
+        }
+    }
+
+    /** Hosts an app widget and turns a long press into our own menu (remove / move). */
+    private class WidgetFrame(ctx: Context, val onLong: (View) -> Unit) : FrameLayout(ctx) {
+        private val h = Handler(Looper.getMainLooper())
+        private var downX = 0f
+        private var downY = 0f
+        private var fired = false
+        private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+        private val longRun = Runnable { fired = true; performHapticFeedback(0); onLong(this) }
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; fired = false; h.postDelayed(longRun, ViewConfiguration.getLongPressTimeout().toLong()) }
+                MotionEvent.ACTION_MOVE -> if (abs(e.x - downX) > slop || abs(e.y - downY) > slop) h.removeCallbacks(longRun)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> h.removeCallbacks(longRun)
+            }
+            return fired
+        }
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) { h.removeCallbacks(longRun); fired = false }
+            return true
+        }
+    }
+
+    // ---------- taskbar (reference: floating glass chips) ----------
+
+    private fun chip(): FrameLayout = FrameLayout(this).apply {
+        clipChildren = false
+        glass(this, 0x9E26323E.toInt(), u(10), 0x1FFFFFFF)
+    }
+
+    private fun buildTaskbar(usableW: Int, barH: Int, barBottom: Int) {
+        taskbar = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // nav: ≡ ○ ‹
+        val nav = chip()
+        val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        listOf(R.drawable.ic_menu to AccessibilityService.GLOBAL_ACTION_RECENTS,
+            R.drawable.ic_home_circle to AccessibilityService.GLOBAL_ACTION_HOME,
+            R.drawable.ic_back to AccessibilityService.GLOBAL_ACTION_BACK).forEach { (res, act) ->
+            val b = FrameLayout(this)
+            b.addView(iconView(res, 0xFFE9EDF2.toInt()), flp(u(24), u(24), Gravity.CENTER))
+            tap(b, u(8)) { navAction(act) }
+            navRow.addView(b, lp(u(39), barH))
+        }
+        nav.addView(navRow, flp(MATCH, MATCH))
+
+        val searchChip = chip().apply {
+            addView(iconView(R.drawable.ic_search, 0xFFE9EDF2.toInt()), flp(u(24), u(24), Gravity.CENTER))
+            tap(this, u(10)) { openDrawer(true) }
+        }
+
+        // media player
+        val media = chip()
+        val mrow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u(14), 0, u(12), 0) }
+        mediaArt = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xFF3A4654.toInt(), 6) }
+        roundClip(mediaArt, u(6).toFloat())
+        mrow.addView(mediaArt, lp(u(38), u(38)))
+        val mcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mediaTitle = dtext(14, Color.WHITE, 2).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        mediaArtist = dtext(11, 0xCCD5DCE4.toInt()).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        mcol.addView(mediaTitle)
+        mcol.addView(mediaArtist, lp(WRAP, WRAP).apply { topMargin = u(4) })
+        mrow.addView(mcol, lp(0, WRAP, 1f).apply { leftMargin = u(12); rightMargin = u(8) })
+        fun ctl(res: Int, action: () -> Unit) = iconView(res, Color.WHITE).apply {
+            setPadding(u(5), u(5), u(5), u(5))
+            tap(this, u(14)) { action() }
+        }
+        mrow.addView(ctl(R.drawable.ic_prev) { controller?.transportControls?.skipToPrevious() }, lp(u(32), u(32)))
+        mediaPlay = ctl(R.drawable.ic_pause) { togglePlay() }
+        mrow.addView(mediaPlay, lp(u(32), u(32)).apply { leftMargin = u(2) })
+        mrow.addView(ctl(R.drawable.ic_next) { controller?.transportControls?.skipToNext() }, lp(u(32), u(32)).apply { leftMargin = u(2) })
+        media.addView(mrow, flp(MATCH, MATCH))
+        tap(media, u(10)) { openMediaApp() }
+
+        // center: apps button
+        val apps = chip().apply {
+            val inner = FrameLayout(this@MainActivity).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF7AA7F7.toInt(), 0xFF4F82E6.toInt())).apply { cornerRadius = u(9).toFloat() }
+                addView(iconView(R.drawable.ic_grid, Color.WHITE), flp(u(24), u(24), Gravity.CENTER))
+            }
+            addView(inner, flp(u(44), u(42), Gravity.CENTER))
+            tap(this, u(10)) { toggleDrawer() }
+            contentDescription = "Aplikasi"
+        }
+        pressScale(apps, 0.92f)
+
+        // notifications chip
+        val notif = chip().apply {
+            notifIcon2 = ImageView(this@MainActivity).apply { alpha = 0.85f }
+            addView(notifIcon2, flp(u(28), u(28), Gravity.CENTER).apply { leftMargin = u(12) })
+            notifIcon = ImageView(this@MainActivity)
+            addView(notifIcon, flp(u(30), u(30), Gravity.CENTER).apply { rightMargin = u(4) })
+            badge = dtext(11, Color.WHITE, 2).apply {
+                gravity = Gravity.CENTER
+                background = rounded(0xFFE5484D.toInt(), 9)
+                (background as GradientDrawable).cornerRadius = u(10).toFloat()
+                minWidth = u(19)
+                setPadding(u(4), 0, u(4), 0)
+                elevation = u(3).toFloat()
+                visibility = View.GONE
+            }
+            addView(badge, flp(WRAP, u(19), Gravity.TOP or Gravity.END).apply { topMargin = -u(9); rightMargin = -u(4) })
+            tap(this, u(10)) { toggleNotif() }
+        }
+
+        val battery = chip().apply {
+            val r = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            r.addView(iconView(R.drawable.ic_battery_h, Color.WHITE), lp(u(26), u(26)))
+            trayBattery = dtext(14, Color.WHITE, 2).apply { maxLines = 1 }
+            r.addView(trayBattery, lp(WRAP, WRAP).apply { leftMargin = u(5) })
+            addView(r, flp(MATCH, MATCH))
+            tap(this, u(10)) { toggleQs() }
+        }
+
+        val gear = chip().apply {
+            addView(iconView(R.drawable.ic_gear, Color.WHITE), flp(u(24), u(24), Gravity.CENTER))
+            tap(this, u(10)) { toggleQs() }
+            setOnLongClickListener { openSettings(Settings.ACTION_SETTINGS); true }
+        }
+
+        val time = chip()
+        val trow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val tcol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setPadding(u(14), 0, u(6), 0)
+        }
+        trayTime = dtext(14, Color.WHITE, 2).apply { maxLines = 1 }
+        trayDate = dtext(11, 0xD9DDE3EA.toInt()).apply { maxLines = 1 }
+        tcol.addView(trayTime)
+        tcol.addView(trayDate, lp(WRAP, WRAP).apply { topMargin = u(5) })
+        tap(tcol, u(10)) { toggleNotif() }
+        tcol.setOnLongClickListener { openCalendar(); true }
+        trow.addView(tcol, lp(WRAP, MATCH))
+        val collapse = iconView(R.drawable.ic_collapse, 0xFF9EC1FF.toInt()).apply { setPadding(u(6), u(6), u(6), u(6)) }
+        tap(collapse, u(10)) { setTaskbarHidden(true) }
+        trow.addView(collapse, lp(u(36), u(36)).apply { rightMargin = u(6) })
+        time.addView(trow, flp(WRAP, MATCH))
+
+        // fit: drop the least important chips on narrow screens (portrait)
+        val avail = usableW - u(60)
+        val gap = u(10)
+        val sizes = linkedMapOf<View, Int>(nav to u(127), searchChip to u(50), media to u(317), apps to u(64), notif to u(50), battery to u(82), gear to u(56), time to u(134))
+        val dropOrder = listOf(media, searchChip, gear, battery)
+        fun total() = sizes.values.sum() + gap * (sizes.size - 1) + u(40)
+        for (v in dropOrder) { if (total() <= avail) break; sizes.remove(v) }
+        if (total() > avail) sizes[nav] = u(117)
+
+        fun add(v: View, h: Int = barH, leftGap: Int = gap) {
+            val wv = sizes[v] ?: return
+            row.addView(v, lp(wv, h).apply { leftMargin = if (row.childCount == 0) 0 else leftGap })
+        }
+        add(nav)
+        add(searchChip, leftGap = u(11))
+        add(media, leftGap = u(12))
+        row.addView(View(this), lp(0, 1, 1f))
+        add(apps, u(60), 0)
+        row.addView(View(this), lp(0, 1, 1f))
+        add(notif, leftGap = 0)
+        add(battery)
+        add(gear)
+        add(time)
+        taskbar.addView(row, flp(MATCH, u(60), Gravity.BOTTOM))
+
+        var downY = 0f
+        row.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> downY = e.rawY
+                MotionEvent.ACTION_UP -> if (e.rawY - downY > u(30)) setTaskbarHidden(true)
+            }
+            true
+        }
+        root.addView(taskbar, flp(MATCH, u(60), Gravity.BOTTOM).apply {
+            leftMargin = insetL + u(30); rightMargin = insetR + u(30); bottomMargin = barBottom
+        })
+        taskbar.elevation = u(10).toFloat()
+    }
+
+    private fun buildHandle() {
+        handle = FrameLayout(this).apply {
+            visibility = View.GONE
+            contentDescription = "Tampilkan taskbar"
+            elevation = u(10).toFloat()
+        }
+        handle.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) }, flp(u(110), max(dp(4), u(7)), Gravity.CENTER))
+        handle.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_UP) setTaskbarHidden(false)
+            true
+        }
+        root.addView(handle, flp(u(260), max(dp(28), u(40)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
+    }
+
+    private fun navAction(action: Int) {
+        if (NavService.act(action)) return
+        if (action == AccessibilityService.GLOBAL_ACTION_HOME) { closeAll(); return }
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Aktifkan tombol navigasi")
+            .setMessage("Tombol Recent / Home / Kembali di taskbar butuh layanan aksesibilitas \"Desktop Launcher\". Layanan ini hanya menekan tombol navigasi, tidak membaca isi layar.")
+            .setPositiveButton("Buka Aksesibilitas") { _, _ -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+            .setNegativeButton("Nanti", null)
+            .show()
+    }
+
+    // ---------- notifications chip ----------
+
+    private fun updateNotifChip(items: List<StatusBarNotification>) {
+        if (!built) return
+        val count = items.size
+        badge.text = if (count > 99) "99+" else count.toString()
+        badge.visibility = if (count > 0) View.VISIBLE else View.GONE
+        val pkgs = items.map { it.packageName }.distinct()
+        fun setIcon(iv: ImageView, pkg: String?) {
+            if (pkg == null) { iv.visibility = View.GONE; return }
+            iv.visibility = View.VISIBLE
+            iv.imageTintList = null
+            val a = apps.firstOrNull { it.pkg == pkg }
+            if (a != null) iv.setImageBitmap(a.icon)
+            else runCatching { iv.setImageDrawable(packageManager.getApplicationIcon(pkg)) }
+        }
+        if (pkgs.isEmpty()) {
+            notifIcon.visibility = View.VISIBLE
+            notifIcon.setImageResource(R.drawable.ic_bell)
+            notifIcon.imageTintList = ColorStateList.valueOf(Color.WHITE)
+            notifIcon.setPadding(u(3), u(3), u(3), u(3))
+            notifIcon2.visibility = View.GONE
+        } else {
+            notifIcon.setPadding(0, 0, 0, 0)
+            setIcon(notifIcon, pkgs[0])
+            setIcon(notifIcon2, pkgs.getOrNull(1))
+        }
+    }
+
+    // ---------- media ----------
+
+    private fun setupMedia() {
+        if (!NotifService.enabled(this)) { updateMedia(); return }
+        val cn = ComponentName(this, NotifService::class.java)
+        runCatching {
+            if (!mediaListening) {
+                msm?.addOnActiveSessionsChangedListener(sessionsListener, cn, main)
+                mediaListening = true
+            }
+            pickController(msm?.getActiveSessions(cn) ?: emptyList())
+        }
+    }
+
+    private fun refreshSessions() {
+        runCatching { pickController(msm?.getActiveSessions(ComponentName(this, NotifService::class.java)) ?: emptyList()) }
+            .onFailure { updateMedia() }
+    }
+
+    private fun pickController(list: List<MediaController>) {
+        val best = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+        if (best?.sessionToken != controller?.sessionToken) {
+            runCatching { controller?.unregisterCallback(mediaCb) }
+            controller = best
+            runCatching { best?.registerCallback(mediaCb, main) }
+        }
+        updateMedia()
+    }
+
+    private fun updateMedia() {
+        if (!built) return
+        val c = controller
+        val md = c?.metadata
+        if (c == null || md == null) {
+            mediaTitle.text = "Tidak ada media"
+            mediaArtist.text = if (NotifService.enabled(this)) "Putar musik untuk kontrol" else "Ketuk untuk izinkan"
+            mediaArt.setImageResource(R.drawable.ic_music)
+            mediaArt.imageTintList = ColorStateList.valueOf(0xFFDDE3EA.toInt())
+            mediaArt.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            mediaArt.setPadding(u(8), u(8), u(8), u(8))
+            mediaPlay.setImageResource(R.drawable.ic_play)
+            return
+        }
+        mediaTitle.text = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Unknown"
+        mediaArtist.text = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: "Unknown Artist"
+        val art: Bitmap? = md.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        if (art != null) {
+            mediaArt.imageTintList = null
+            mediaArt.setPadding(0, 0, 0, 0)
+            mediaArt.scaleType = ImageView.ScaleType.CENTER_CROP
+            mediaArt.setImageBitmap(art)
+        } else {
+            val a = apps.firstOrNull { it.pkg == c.packageName }
+            mediaArt.imageTintList = null
+            mediaArt.setPadding(0, 0, 0, 0)
+            mediaArt.scaleType = ImageView.ScaleType.CENTER_CROP
+            if (a != null) mediaArt.setImageBitmap(a.icon) else mediaArt.setImageResource(R.drawable.ic_music)
+        }
+        val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
+        mediaPlay.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+    }
+
+    private fun togglePlay() {
+        val c = controller ?: run { openMediaApp(); return }
+        if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+    }
+
+    private fun openMediaApp() {
+        if (!NotifService.enabled(this)) {
+            toast("Izinkan akses notifikasi untuk media player di taskbar")
+            openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); return
+        }
+        val c = controller
+        if (c != null) {
+            val pi = c.sessionActivity
+            if (pi != null && runCatching { pi.send() }.isSuccess) return
+            packageManager.getLaunchIntentForPackage(c.packageName)?.let { openIntent(it); return }
+        }
+        openIntent(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC))
+    }
+
+    // ---------- glass / wallpaper ----------
+
+    private fun loadBlur() {
+        io.execute {
+            runCatching { WallBlur.load(applicationContext) }
+            main.post { if (built && !isDestroyed && WallBlur.bitmap != null) { lastSig = ""; scheduleBuild() } }
+        }
+    }
+
+    private fun maybeAskStorage() {
+        if (Build.VERSION.SDK_INT in 23..32 &&
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED &&
+            !getSharedPreferences("desktop", MODE_PRIVATE).getBoolean("asked_storage", false)) {
+            getSharedPreferences("desktop", MODE_PRIVATE).edit().putBoolean("asked_storage", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), REQ_STORAGE)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE) loadBlur()
+    }
+
+    private fun enableGlass() {
+        if (WallBlur.bitmap != null) { toast("Efek kaca sudah aktif"); return }
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            toast("Izinkan akses file agar launcher bisa membaca wallpaper untuk efek blur")
+            if (runCatching {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isFailure) openSettings(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        } else if (Build.VERSION.SDK_INT in 23..32) {
+            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), REQ_STORAGE)
+        } else loadBlur()
     }
 
     // ---------- notification panel (DeX position, iOS cards) ----------
@@ -439,9 +1286,7 @@ class MainActivity : Activity() {
     private fun refreshNotifications() {
         if (!::notifList.isInitialized) return
         val items = NotifService.items()
-        val count = items.size
-        badge.text = if (count > 9) "9+" else count.toString()
-        badge.visibility = if (count > 0) View.VISIBLE else View.GONE
+        updateNotifChip(items)
         if (notifPanel.visibility != View.VISIBLE) return
         notifList.removeAllViews()
         if (!NotifService.enabled(this)) {
@@ -721,218 +1566,6 @@ class MainActivity : Activity() {
             .onFailure { toast("Senter sedang dipakai aplikasi lain") }
     }
 
-    // ---------- taskbar (Samsung DeX) ----------
-
-    private fun buildTaskbar() {
-        taskbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-            setBackgroundColor(Ui.BAR)
-            setPadding(dp(8), 0, dp(6), 0)
-        }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-
-        val start = FrameLayout(this).apply {
-            contentDescription = "Aplikasi"
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF5AC8FA.toInt(), 0xFF007AFF.toInt(), 0xFF5856D6.toInt())).apply { cornerRadius = dp(11).toFloat() }
-            foreground = ripple(Color.TRANSPARENT, 11, rippleColor = 0x40FFFFFF)
-            addView(iconView(R.drawable.ic_grid, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-            setOnClickListener { toggleDrawer() }
-        }
-        pressScale(start, 0.9f)
-        row.addView(start, lp(dp(38), dp(38)).apply { rightMargin = dp(6) })
-
-        taskAdapter = AppAdapter(AppAdapter.TASK, { a, v -> launch(a, v, false) }, { a, v -> appMenu(a, v) })
-        taskList = RecyclerView(this).apply {
-            layoutManager = LinearLayoutManager(this@MainActivity, LinearLayoutManager.HORIZONTAL, false)
-            adapter = taskAdapter
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isHorizontalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(16))
-        }
-        row.addView(taskList, lp(0, dp(BAR_H), 1f))
-
-        // tray
-        val tray = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = ripple(Color.TRANSPARENT, 12, rippleColor = 0x33FFFFFF)
-            setPadding(dp(8), 0, dp(8), 0)
-            setOnClickListener { toggleQs() }
-        }
-        tray.addView(iconView(R.drawable.ic_wifi, Ui.BAR_TEXT), lp(dp(16), dp(16)))
-        tray.addView(iconView(R.drawable.ic_battery, Ui.BAR_TEXT), lp(dp(18), dp(18)).apply { leftMargin = dp(10) })
-        trayBattery = text(12f, Ui.BAR_TEXT, 1).apply { maxLines = 1 }
-        tray.addView(trayBattery, lp(WRAP, WRAP).apply { leftMargin = dp(4) })
-        row.addView(tray, lp(WRAP, dp(42)))
-
-        val clock = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = ripple(Color.TRANSPARENT, 12, rippleColor = 0x33FFFFFF)
-            setPadding(dp(8), 0, dp(8), 0)
-            setOnClickListener { toggleNotif() }
-        }
-        val bell = FrameLayout(this)
-        bell.addView(iconView(R.drawable.ic_bell, Ui.BAR_TEXT), FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
-        badge = text(9f, Color.WHITE, 2).apply {
-            gravity = Gravity.CENTER
-            background = rounded(Ui.RED, 8)
-            setPadding(dp(4), dp(1), dp(4), dp(1))
-            minWidth = dp(15)
-            visibility = View.GONE
-        }
-        bell.addView(badge, FrameLayout.LayoutParams(WRAP, dp(15), Gravity.TOP or Gravity.END))
-        clock.addView(bell, lp(dp(26), dp(30)))
-        val times = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
-        trayTime = text(13f, Ui.BAR_TEXT, 1).apply { maxLines = 1 }
-        trayDate = text(10.5f, Ui.BAR_TEXT2).apply { maxLines = 1 }
-        times.addView(trayTime)
-        times.addView(trayDate, lp(WRAP, WRAP).apply { topMargin = dp(2) })
-        clock.addView(times, lp(WRAP, WRAP).apply { leftMargin = dp(8) })
-        row.addView(clock, lp(WRAP, dp(42)))
-
-        taskbar.addView(row, lp(MATCH, dp(BAR_H)))
-
-        var downY = 0f
-        taskbar.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> downY = e.rawY
-                MotionEvent.ACTION_UP -> if (e.rawY - downY > dp(24)) setTaskbarHidden(true)
-            }
-            true
-        }
-        root.addView(taskbar, FrameLayout.LayoutParams(MATCH, dp(BAR_H), Gravity.BOTTOM))
-    }
-
-    private fun taskbarMenu() {
-        val loc = IntArray(2)
-        taskbar.getLocationInWindow(loc)
-        popupAt(root.width / 2 - dp(100), loc[1], 0, listOf(
-            "Sembunyikan taskbar" to { setTaskbarHidden(true) },
-            "Ganti wallpaper" to { pickWallpaper() },
-            "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
-        ))
-    }
-
-    private fun buildHandle() {
-        handle = FrameLayout(this).apply {
-            visibility = View.GONE
-            contentDescription = "Tampilkan taskbar"
-        }
-        handle.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3); elevation = dp(2).toFloat() },
-            FrameLayout.LayoutParams(dp(64), dp(5), Gravity.CENTER))
-        handle.setOnTouchListener { _, e ->
-            if (e.actionMasked == MotionEvent.ACTION_UP) setTaskbarHidden(false)
-            true
-        }
-        root.addView(handle, FrameLayout.LayoutParams(dp(160), dp(30), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-    }
-
-    private fun setupHomeGestures() {
-        val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (desktopList.findChildViewUnder(e.x, e.y) == null) closeAll()
-                return false
-            }
-            override fun onLongPress(e: MotionEvent) {
-                if (desktopList.findChildViewUnder(e.x, e.y) == null) {
-                    val loc = IntArray(2)
-                    desktopList.getLocationInWindow(loc)
-                    homeMenu(loc[0] + e.x.toInt(), loc[1] + e.y.toInt())
-                }
-            }
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (abs(velocityY) > abs(velocityX)) {
-                    if (velocityY < -1200) { openDrawer(false); return true }
-                    if (velocityY > 1500) { expandNotifications(); return true }
-                }
-                return false
-            }
-        })
-        desktopList.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
-            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean { gd.onTouchEvent(e); return false }
-        })
-    }
-
-    // ================= sizing =================
-
-    private fun applySizes() {
-        val w = root.width - root.paddingLeft - root.paddingRight
-        val h = root.height
-        if (w <= 0 || h <= 0) return
-        val landscape = w > h
-
-        // taskbar extends under the navigation bar like DeX
-        (taskbar.layoutParams as FrameLayout.LayoutParams).let { it.height = dp(BAR_H) + navBottom; taskbar.layoutParams = it }
-        taskbar.setPadding(dp(8), 0, dp(6), navBottom)
-        (handle.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = navBottom; handle.layoutParams = it }
-        trayDate.visibility = if (w >= dp(420)) View.VISIBLE else View.GONE
-        trayBattery.visibility = if (w >= dp(340)) View.VISIBLE else View.GONE
-        val above = navBottom + dp(BAR_H) + dp(10)
-
-        // home: portrait = widgets on top, landscape = widgets column on the right (DeX desktop icons on the left)
-        val gap = dp(14)
-        val showWidgets = prefs.showClock
-        widgetBox.visibility = if (showWidgets) View.VISIBLE else View.GONE
-        val wantHorizontal = landscape
-        if ((homeLayer.orientation == LinearLayout.HORIZONTAL) != wantHorizontal || homeLayer.childCount != 2 || homeLayer.indexOfChild(widgetBox) != (if (landscape) 1 else 0)) {
-            homeLayer.removeAllViews()
-            homeLayer.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            if (landscape) { homeLayer.addView(desktopList); homeLayer.addView(widgetBox) }
-            else { homeLayer.addView(widgetBox); homeLayer.addView(desktopList) }
-        }
-        if (landscape) {
-            widgetBox.orientation = LinearLayout.VERTICAL
-            val size = min(dp(158), (h - statusTop - above - gap * 4) / 3)
-            batteryWidget.visibility = View.VISIBLE
-            for (i in 0 until widgetBox.childCount) widgetBox.getChildAt(i).layoutParams = lp(size, size).apply { if (i > 0) topMargin = gap }
-            desktopList.layoutParams = lp(0, MATCH, 1f)
-            widgetBox.layoutParams = lp(WRAP, WRAP).apply { setMargins(dp(8), statusTop + dp(16), dp(20), 0) }
-            desktopList.setPadding(dp(12), statusTop + dp(10), dp(4), above)
-            (desktopList.layoutManager as GridLayoutManager).spanCount = max(4, min(10, (w - size - dp(48)) / dp(88)))
-        } else {
-            widgetBox.orientation = LinearLayout.HORIZONTAL
-            val count = if (w >= dp(520)) 3 else 2
-            batteryWidget.visibility = if (count == 3) View.VISIBLE else View.GONE
-            val size = min(dp(176), (w - dp(40) - gap * (count - 1)) / count)
-            var idx = 0
-            for (i in 0 until widgetBox.childCount) {
-                val c = widgetBox.getChildAt(i)
-                if (c.visibility == View.GONE) continue
-                c.layoutParams = lp(size, size).apply { if (idx > 0) leftMargin = gap }
-                idx++
-            }
-            widgetBox.layoutParams = lp(WRAP, WRAP).apply { setMargins(dp(20), statusTop + dp(18), dp(20), dp(6)) }
-            desktopList.layoutParams = lp(MATCH, 0, 1f)
-            desktopList.setPadding(dp(10), dp(6), dp(10), above)
-            (desktopList.layoutManager as GridLayoutManager).spanCount = max(4, min(6, (w - dp(20)) / dp(86)))
-        }
-
-        // drawer
-        val dw = min(dp(if (landscape) 760 else 620), w - dp(20))
-        val dh = max(dp(260), min(dp(640), h - max(above, imeBottom + dp(10)) - statusTop - dp(12)))
-        (drawer.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = dw; it.height = dh; it.bottomMargin = max(above, imeBottom + dp(10))
-            drawer.layoutParams = it
-        }
-        val span = max(4, min(8, (dw - dp(36)) / dp(84)))
-        (drawerGrid.layoutManager as GridLayoutManager).spanCount = span
-        (suggestList.layoutManager as GridLayoutManager).spanCount = span
-
-        (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dp(380), w - dp(20)); it.height = max(dp(240), min(dp(560), h - above - statusTop - dp(12)))
-            it.bottomMargin = above; it.rightMargin = dp(10)
-            notifPanel.layoutParams = it
-        }
-        (qsPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dp(350), w - dp(20)); it.bottomMargin = above; it.rightMargin = dp(10)
-            qsPanel.layoutParams = it
-        }
-        refreshTaskbar()
-    }
-
     // ================= data =================
 
     private fun loadApps() {
@@ -945,99 +1578,60 @@ class MainActivity : Activity() {
                 seedDefaults()
                 filterDrawer()
                 refreshDesktop()
-                refreshTaskbar()
+                refreshNotifications()
             }
         }
     }
 
     private fun seedDefaults() {
-        if (prefs.seeded || apps.isEmpty()) return
+        if (prefs.getSeeded4() || apps.isEmpty()) return
         val wanted = listOf(
-            "com.android.chrome", "com.google.android.apps.messaging", "com.whatsapp",
-            "com.google.android.youtube", "com.android.vending", "com.miui.gallery",
-            "com.google.android.apps.photos", "com.mi.android.globalFileexplorer",
-            "com.google.android.apps.nbu.files", "com.android.camera", "com.android.settings"
+            "app.rvx.android.apps.youtube.music", "com.google.android.apps.youtube.music", "com.spotify.music",
+            "com.instagram.android", "com.whatsapp", "com.android.chrome", "com.google.android.youtube"
         )
-        var found = wanted.mapNotNull { p -> apps.firstOrNull { it.pkg == p }?.key }.distinct()
-        if (found.isEmpty()) found = apps.take(5).map { it.key }
-        prefs.pinned = found.take(5)
-        prefs.desktop = found.take(8)
-        prefs.seeded = true
+        val found = wanted.mapNotNull { p -> apps.firstOrNull { it.pkg == p }?.key }.distinct().take(2)
+            .ifEmpty { apps.take(2).map { it.key } }
+        prefs.desktop = found + listOf("sys:mirroring", "sys:audio", "sys:call", "sys:contacts")
+        prefs.setSeeded4()
     }
 
-    private fun byKeys(keys: List<String>) = keys.mapNotNull { appMap[it] }
-
-    private fun refreshDesktop() {
-        desktopAdapter.items = byKeys(prefs.desktop)
-    }
-
-    private fun refreshTaskbar() {
-        if (!::taskAdapter.isInitialized) return
-        val pinnedKeys = prefs.pinned
-        val recent = byKeys(prefs.recents).filter { it.key !in pinnedKeys && it.key in running }.take(5)
-        taskAdapter.running = running.toSet()
-        taskAdapter.items = byKeys(pinnedKeys) + recent
-    }
-
-    private fun filterDrawer() {
-        val q = search.text.toString().trim().lowercase()
-        drawerAdapter.items = if (q.isEmpty()) apps else apps.filter {
-            it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q)
-        }
-        val span = (suggestList.layoutManager as GridLayoutManager).spanCount
-        val sugg = byKeys(prefs.recents).take(span)
-        val show = q.isEmpty() && sugg.isNotEmpty()
-        suggestAdapter.items = sugg
-        suggestLabel.visibility = if (show) View.VISIBLE else View.GONE
-        suggestList.visibility = if (show) View.VISIBLE else View.GONE
+    private fun toggleDesktop(key: String) {
+        val list = prefs.desktop.toMutableList()
+        if (!list.remove(key)) list.add(key)
+        prefs.desktop = list
+        refreshDesktop()
     }
 
     // ================= panels =================
-
-    private fun setWallpaperBlur(on: Boolean) {
-        if (Build.VERSION.SDK_INT < 31) return
-        runCatching {
-            if (!windowManager.isCrossWindowBlurEnabled) return
-            if (on) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.attributes = window.attributes.apply { blurBehindRadius = dp(28) }
-            } else {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            }
-        }
-    }
 
     private fun showPanel(v: View) {
         v.animate().cancel()
         v.visibility = View.VISIBLE
         v.alpha = 0f
-        v.translationY = dp(36).toFloat()
-        v.scaleX = 0.92f; v.scaleY = 0.92f
+        v.translationY = u(40).toFloat()
+        v.scaleX = 0.96f; v.scaleY = 0.96f
         v.post { v.pivotX = v.width / 2f; v.pivotY = v.height.toFloat() }
         v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-            .setDuration(320).setInterpolator(OvershootInterpolator(0.8f)).start()
-        scrim.animate().cancel()
+            .setDuration(260).setInterpolator(DecelerateInterpolator(2f))
+            .withEndAction { v.invalidate(); v.background?.invalidateSelf() }.start()
         scrim.visibility = View.VISIBLE
-        scrim.animate().alpha(1f).setDuration(220).start()
     }
 
     private fun hidePanel(v: View) {
         if (v.visibility != View.VISIBLE) return
         v.animate().cancel()
-        v.animate().alpha(0f).translationY(dp(24).toFloat()).scaleX(0.95f).scaleY(0.95f)
-            .setDuration(170).setInterpolator(DecelerateInterpolator()).withEndAction { v.visibility = View.GONE }.start()
+        v.animate().alpha(0f).translationY(u(30).toFloat()).scaleX(0.97f).scaleY(0.97f)
+            .setDuration(160).setInterpolator(DecelerateInterpolator()).withEndAction { v.visibility = View.GONE }.start()
     }
 
-    private fun anyOpen() = drawer.visibility == View.VISIBLE || notifPanel.visibility == View.VISIBLE || qsPanel.visibility == View.VISIBLE
-
     private fun openDrawer(focusSearch: Boolean) {
+        if (!built) return
         if (taskbar.visibility != View.VISIBLE) setTaskbarHidden(false)
         hidePanel(notifPanel); hidePanel(qsPanel)
         if (drawer.visibility != View.VISIBLE) {
             filterDrawer()
             drawerGrid.scrollToPosition(0)
             showPanel(drawer)
-            setWallpaperBlur(true)
         }
         if (focusSearch) {
             search.requestFocus()
@@ -1049,7 +1643,7 @@ class MainActivity : Activity() {
 
     private fun toggleNotif() {
         if (notifPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(drawer); hidePanel(qsPanel); setWallpaperBlur(false)
+        hideKeyboard(); hidePanel(drawer); hidePanel(qsPanel)
         updateClock()
         showPanel(notifPanel)
         refreshNotifications()
@@ -1057,25 +1651,21 @@ class MainActivity : Activity() {
 
     private fun toggleQs() {
         if (qsPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); setWallpaperBlur(false)
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel)
         refreshQs()
         showPanel(qsPanel)
     }
 
     private fun closeAll() {
+        if (!built) return
         hideKeyboard()
         if (search.text.isNotEmpty()) search.setText("")
         hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel)
-        setWallpaperBlur(false)
-        if (scrim.visibility == View.VISIBLE) {
-            scrim.animate().cancel()
-            scrim.animate().alpha(0f).setDuration(170).withEndAction { if (!anyOpenAfterClose()) scrim.visibility = View.GONE }.start()
-        }
+        scrim.visibility = View.GONE
     }
 
-    private fun anyOpenAfterClose() = false
-
     private fun hideKeyboard() {
+        if (!built) return
         getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
         search.clearFocus()
     }
@@ -1085,7 +1675,7 @@ class MainActivity : Activity() {
         taskbar.animate().cancel()
         if (hidden) {
             closeAll()
-            taskbar.animate().translationY(taskbar.height.toFloat()).setDuration(200)
+            taskbar.animate().translationY((taskbar.height + u(20)).toFloat()).setDuration(200)
                 .withEndAction {
                     taskbar.visibility = View.GONE
                     handle.visibility = View.VISIBLE
@@ -1095,7 +1685,7 @@ class MainActivity : Activity() {
         } else {
             handle.visibility = View.GONE
             taskbar.visibility = View.VISIBLE
-            taskbar.translationY = dp(BAR_H + 40).toFloat()
+            taskbar.translationY = u(90).toFloat()
             taskbar.animate().translationY(0f).setDuration(260).setInterpolator(DecelerateInterpolator(2f)).start()
         }
     }
@@ -1103,13 +1693,11 @@ class MainActivity : Activity() {
     // ================= menus =================
 
     private fun appMenu(a: AppInfo, anchor: View) {
-        val pinned = prefs.pinned
         val desk = prefs.desktop
         popup(anchor, listOf(
             "Buka" to { launch(a, anchor, false) },
             "Buka di jendela" to { launch(a, anchor, true) },
-            (if (a.key in pinned) "Lepas dari taskbar" else "Sematkan ke taskbar") to { togglePin(a) },
-            (if (a.key in desk) "Hapus dari layar utama" else "Tambah ke layar utama") to { toggleDesktop(a) },
+            (if (a.key in desk) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(a.key) },
             "Info aplikasi" to {
                 openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
             },
@@ -1121,14 +1709,12 @@ class MainActivity : Activity() {
 
     private fun homeMenu(x: Int, y: Int) {
         popupAt(x, y, 0, listOf(
+            "Tambah widget" to { pickWidget() },
             "Ganti wallpaper" to { pickWallpaper() },
-            (if (prefs.showClock) "Sembunyikan widget" else "Tampilkan widget") to { prefs.showClock = !prefs.showClock; applySizes() },
-            "Urutkan A–Z" to {
-                prefs.desktop = byKeys(prefs.desktop).sortedBy { it.label.lowercase() }.map { it.key }
-                refreshDesktop()
-            },
+            "Efek kaca (blur wallpaper)" to { enableGlass() },
+            "Tombol navigasi (aksesibilitas)" to { openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+            "Akses notifikasi & media" to { openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
             "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
-            "Pengaturan" to { openSettings(Settings.ACTION_SETTINGS) },
         ))
     }
 
@@ -1179,20 +1765,6 @@ class MainActivity : Activity() {
         pw.showAtLocation(root, Gravity.NO_GRAVITY, px, py)
     }
 
-    private fun togglePin(a: AppInfo) {
-        val list = prefs.pinned.toMutableList()
-        if (!list.remove(a.key)) list.add(a.key)
-        prefs.pinned = list
-        refreshTaskbar()
-    }
-
-    private fun toggleDesktop(a: AppInfo) {
-        val list = prefs.desktop.toMutableList()
-        if (!list.remove(a.key)) list.add(a.key)
-        prefs.desktop = list
-        refreshDesktop()
-    }
-
     // ================= launching =================
 
     @Suppress("DEPRECATION")
@@ -1241,7 +1813,6 @@ class MainActivity : Activity() {
             prefs.addRecent(a.key)
             running.add(a.key)
             closeAll()
-            root.postDelayed({ refreshTaskbar() }, 450)
         } catch (e: Exception) {
             toast("Gagal membuka ${a.label}")
         }
@@ -1283,25 +1854,19 @@ class MainActivity : Activity() {
     // ================= clock / battery =================
 
     private fun updateClock() {
-        if (!::trayTime.isInitialized) return
+        if (!built) return
         val now = Date()
         val loc = Locale.getDefault()
         val is24 = android.text.format.DateFormat.is24HourFormat(this)
         trayTime.text = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", loc).format(now)
-        trayDate.text = SimpleDateFormat("EEE, d MMM", loc).format(now)
-        calDay.text = SimpleDateFormat("EEEE", loc).format(now).uppercase(loc)
-        calNum.text = SimpleDateFormat("d", loc).format(now)
-        calSub.text = SimpleDateFormat("MMMM yyyy", loc).format(now)
+        trayDate.text = SimpleDateFormat("EEE, M/d", loc).format(now)
         notifDate.text = SimpleDateFormat("EEEE, d MMMM", loc).format(now)
         clockFace.invalidate()
     }
 
     private fun updateBattery() {
-        if (!::ring.isInitialized) return
-        ring.level = batteryLevel
-        ring.charging = charging
-        ringSub.text = if (charging) "Mengisi daya" else "Baterai"
-        trayBattery.text = if (batteryLevel >= 0) "$batteryLevel%" else ""
+        if (!built) return
+        trayBattery.text = if (batteryLevel >= 0) "$batteryLevel%" else "--"
     }
 
     private val timeReceiver = object : BroadcastReceiver() {
@@ -1323,6 +1888,12 @@ class MainActivity : Activity() {
         override fun onReceive(c: Context, i: Intent) = loadApps()
     }
 
+    @Suppress("DEPRECATION")
+    private val wallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = loadBlur()
+    }
+
+    @Suppress("DEPRECATION")
     private fun registerReceivers() {
         val timeFilter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
@@ -1339,6 +1910,6 @@ class MainActivity : Activity() {
             addDataScheme("package")
         }
         ContextCompat.registerReceiver(this, pkgReceiver, pkgFilter, ContextCompat.RECEIVER_EXPORTED)
-        updateClock()
+        ContextCompat.registerReceiver(this, wallReceiver, IntentFilter(Intent.ACTION_WALLPAPER_CHANGED), ContextCompat.RECEIVER_EXPORTED)
     }
 }

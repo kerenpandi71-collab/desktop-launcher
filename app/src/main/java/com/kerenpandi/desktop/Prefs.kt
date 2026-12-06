@@ -32,6 +32,19 @@ class Prefs(ctx: Context) {
         get() = bool("ff_hint", false)
         set(v) = setBool("ff_hint", v)
 
+    var widgets: List<String>
+        get() = get("widgets")
+        set(v) = put("widgets", v)
+    var sortDesc: Boolean
+        get() = bool("sort_desc", false)
+        set(v) = setBool("sort_desc", v)
+    var askedA11y: Boolean
+        get() = bool("asked_a11y", false)
+        set(v) = setBool("asked_a11y", v)
+
+    fun getSeeded4() = bool("seeded_v4", false)
+    fun setSeeded4() = setBool("seeded_v4", true)
+
     fun addRecent(k: String) {
         recents = (listOf(k) + recents.filter { it != k }).take(8)
     }

@@ -16,12 +16,12 @@ import kotlin.math.sin
 
 /** iOS-inspired palette that follows the system light/dark mode. */
 object Ui {
-    var dark = false
+    var dark = true
 
     val TEXT: Int get() = if (dark) 0xFFF5F5F7.toInt() else 0xFF1C1C1E.toInt()
     val TEXT2: Int get() = if (dark) 0x99EBEBF5.toInt() else 0x993C3C43.toInt()
-    val PANEL: Int get() = if (dark) 0xF21C1C1E.toInt() else 0xF5F2F2F7.toInt()
-    val CARD: Int get() = if (dark) 0xFF2C2C2E.toInt() else 0xFFFFFFFF.toInt()
+    val PANEL: Int get() = if (dark) 0xF01A2633.toInt() else 0xF5F2F2F7.toInt()
+    val CARD: Int get() = if (dark) 0xFF26323F.toInt() else 0xFFFFFFFF.toInt()
     val FILL: Int get() = if (dark) 0x3D767680 else 0x1F767680
     val SEP: Int get() = if (dark) 0x33545458 else 0x1F3C3C43
     val HAIR: Int get() = if (dark) 0x26FFFFFF else 0x14000000

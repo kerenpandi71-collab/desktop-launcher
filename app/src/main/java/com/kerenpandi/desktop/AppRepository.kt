@@ -44,7 +44,7 @@ object IconShaper {
         val content = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(content)
         if (d is AdaptiveIconDrawable) {
-            val o = size / 4
+            val o = size / 6
             val bg = d.background
             if (bg != null) { bg.setBounds(-o, -o, size + o, size + o); bg.draw(c) } else c.drawColor(Color.WHITE)
             d.foreground?.let { it.setBounds(-o, -o, size + o, size + o); it.draw(c) }
@@ -65,7 +65,7 @@ object IconShaper {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val oc = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        oc.drawPath(squirclePath(size.toFloat()), paint)
+        oc.drawCircle(size / 2f, size / 2f, size / 2f, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         oc.drawBitmap(content, 0f, 0f, paint)
         content.recycle()

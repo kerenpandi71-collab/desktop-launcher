@@ -1,23 +1,29 @@
 # Desktop Launcher
 
-Launcher Android gabungan **iOS + Samsung DeX**.
+Launcher Android desktop (v4.0.0) dengan desain final: glass DeX style, landscape & portrait.
 
-## Tampilan
-- **Taskbar ala DeX**: penuh di bawah (menutup area navigasi), tombol Aplikasi, app yang disematkan/terbuka dengan garis indikator, tray Wi-Fi/baterai, lonceng dengan badge jumlah notifikasi, jam + tanggal
-- **Ikon squircle ala iOS**: semua ikon dipotong ke bentuk superellipse yang seragam
-- **Material iOS** terang/gelap mengikuti mode sistem
-- **Widget iOS**: jam analog (detik oranye), kalender, cincin baterai. Portrait di atas, landscape di kanan (ikon desktop di kiri seperti DeX)
+## Home
+- Pill **Search Google** (dengan mic) dan **Ask Perplexity AI** di kiri atas
+- Ikon desktop 2 kolom di kiri, ikon bulat dengan label putih; shortcut sistem diberi badge
+- Jam analog gelap dengan tick menit dan jarum detik biru di kanan atas
+- Widget Android asli (AppWidgetHost) di kolom kanan, tahan untuk hapus/pindah
 
-## Panel
-- **Drawer DeX** rounded di tengah: pencarian iOS, baris *Saran* (app terakhir), grid semua app; wallpaper diblur bila didukung ROM
-- **Notifikasi**: kartu iOS, ketuk untuk membuka, geser untuk hapus, *Hapus semua* (perlu izin akses notifikasi)
-- **Control Center iOS**: mode pesawat, data, Wi-Fi, Bluetooth, senter (langsung), rotasi otomatis, slider kecerahan & volume, Jangan Ganggu
+## Daftar aplikasi
+- Panel kaca blur (wallpaper diblur bila izin baca wallpaper tersedia) di tengah, di atas taskbar
+- Bagian **SYSTEM APPS**: Mirroring, Audio, Call, Contacts, SMS, Settings, Help, Widgets
+- Bagian **USER APPS**: grid ikon bulat (9 kolom di landscape 1080p, otomatis menyesuaikan portrait)
+- Pill **Search apps** mengambang di bawah dengan menu titik tiga
 
-## Lainnya
-- Tahan ikon: buka, buka di jendela (freeform dipaksa), sematkan, tambah ke layar utama, info, hapus
-- Geser taskbar ke bawah untuk menyembunyikan; ketuk handle untuk menampilkan
-- Geser ke atas di home = drawer, geser ke bawah = notifikasi
-- `SECONDARY_HOME` untuk display eksternal
+## Taskbar (chip kaca mengambang)
+- Recent / Home / Kembali (perlu layanan aksesibilitas "Desktop Launcher")
+- Cari, media player (cover, judul, artis, prev/play-pause/next)
+- Tombol aplikasi di tengah
+- Notifikasi (ikon app + badge jumlah), baterai, gear (Quick Settings), jam + tanggal, tombol sembunyikan taskbar
+
+## Izin opsional
+- Akses notifikasi: badge notifikasi + media player
+- Aksesibilitas: tombol navigasi
+- Akses file (Android 11+): blur wallpaper di panel kaca
 
 ## Build
-GitHub Actions → artifact `Desktop-Launcher-apk`.
+GitHub Actions -> artifact `Desktop-Launcher-apk`.
