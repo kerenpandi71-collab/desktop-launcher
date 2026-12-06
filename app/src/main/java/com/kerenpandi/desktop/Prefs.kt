@@ -32,6 +32,10 @@ class Prefs(ctx: Context) {
         get() = bool("ff_hint", false)
         set(v) = setBool("ff_hint", v)
 
+    var uiScale: Float
+        get() = sp.getFloat("ui_scale", 1f)
+        set(v) = sp.edit().putFloat("ui_scale", v).apply()
+
     var widgets: List<String>
         get() = get("widgets")
         set(v) = put("widgets", v)

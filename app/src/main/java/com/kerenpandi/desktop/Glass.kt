@@ -3,6 +3,9 @@ package com.kerenpandi.desktop
 import android.app.WallpaperManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.Shader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -62,38 +65,41 @@ class GlassDrawable(
 ) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val path = Path()
     private val rf = RectF()
     private val loc = IntArray(2)
-    private val srcR = Rect()
-    private val dstR = RectF()
+
+    private val shaderM = Matrix()
+    private var shaderBmp: Bitmap? = null
+    private var shader: BitmapShader? = null
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         rf.set(b)
-        path.reset(); path.addRoundRect(rf, radius, radius, Path.Direction.CW)
-        canvas.save()
-        canvas.clipPath(path)
-        val bmp = if (useBlur) WallBlur.bitmap else null
-        if (bmp != null && !bmp.isRecycled) {
+        val bmp = if (useBlur) WallBlur.bitmap?.takeIf { !it.isRecycled } else null
+        if (bmp != null) {
+            if (shaderBmp !== bmp) {
+                shaderBmp = bmp
+                shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
             host.getLocationOnScreen(loc)
             val dm = host.resources.displayMetrics
             val sw = host.rootView.width.takeIf { it > 0 } ?: dm.widthPixels
             val sh = host.rootView.height.takeIf { it > 0 } ?: dm.heightPixels
-            // wallpaper is center-cropped to the screen
+            // wallpaper is center-cropped to the screen; ignore our own translation animation
             val scale = max(sw / bmp.width.toFloat(), sh / bmp.height.toFloat())
-            val dw = bmp.width * scale
-            val dh = bmp.height * scale
-            val ox = (sw - dw) / 2f - loc[0]
-            val oy = (sh - dh) / 2f - loc[1]
-            srcR.set(0, 0, bmp.width, bmp.height)
-            dstR.set(b.left + ox, b.top + oy, b.left + ox + dw, b.top + oy + dh)
-            p.alpha = 255
-            canvas.drawBitmap(bmp, srcR, dstR, p)
+            val ox = (sw - bmp.width * scale) / 2f - (loc[0] - host.translationX)
+            val oy = (sh - bmp.height * scale) / 2f - (loc[1] - host.translationY)
+            shaderM.setScale(scale, scale)
+            shaderM.postTranslate(b.left + ox, b.top + oy)
+            shader!!.setLocalMatrix(shaderM)
+            p.shader = shader
+            p.color = Color.WHITE
+            canvas.drawRoundRect(rf, radius, radius, p)
+            p.shader = null
         }
-        p.color = if (bmp != null) tint else Color.argb(max(Color.alpha(tint), 0xD8), Color.red(tint), Color.green(tint), Color.blue(tint))
-        canvas.drawRect(rf, p)
-        canvas.restore()
+        // anti-aliased rounded fill, no clipPath (smoother edges, cheaper on Mali-G52)
+        p.color = if (bmp != null) tint else Color.argb(max(Color.alpha(tint), 0xE0), Color.red(tint), Color.green(tint), Color.blue(tint))
+        canvas.drawRoundRect(rf, radius, radius, p)
         if (stroke != 0) {
             sp.color = stroke; sp.strokeWidth = strokeW
             val h = strokeW / 2

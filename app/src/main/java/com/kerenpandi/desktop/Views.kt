@@ -95,6 +95,9 @@ class SliderView(ctx: Context, private val iconRes: Int) : View(ctx) {
     var onChange: ((Float) -> Unit)? = null
     var onTapWhenLocked: (() -> Unit)? = null
     var locked = false
+    var fillColor = 0
+    var trackColor = 0
+    var iconTint = 0xFF8E8E93.toInt()
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
@@ -107,16 +110,16 @@ class SliderView(ctx: Context, private val iconRes: Int) : View(ctx) {
         path.reset(); path.addRoundRect(rect, r, r, Path.Direction.CW)
         canvas.save()
         canvas.clipPath(path)
-        p.color = Ui.FILL
+        p.color = if (trackColor != 0) trackColor else Ui.FILL
         canvas.drawRect(rect, p)
-        p.color = if (Ui.dark) 0xFFEBEBF5.toInt() else 0xFFFFFFFF.toInt()
+        p.color = if (fillColor != 0) fillColor else if (Ui.dark) 0xFFEBEBF5.toInt() else 0xFFFFFFFF.toInt()
         canvas.drawRect(0f, 0f, width * value, height.toFloat(), p)
         canvas.restore()
         icon?.let {
             val s = (height * 0.45f).toInt()
             val l = (height - s) / 2
             it.setBounds(l + context.dp(4), l, l + context.dp(4) + s, l + s)
-            it.setTint(0xFF8E8E93.toInt())
+            it.setTint(iconTint)
             it.draw(canvas)
         }
     }
