@@ -1554,7 +1554,7 @@ class MainActivity : Activity() {
         runCatching {
             cm.registerTorchCallback(object : CameraManager.TorchCallback() {
                 override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                    if (cameraId == torchId) { torchOn = enabled; if (qsPanel.visibility == View.VISIBLE) refreshQs() }
+                    if (cameraId == torchId) { torchOn = enabled; if (built && qsPanel.visibility == View.VISIBLE) refreshQs() }
                 }
             }, main)
         }
