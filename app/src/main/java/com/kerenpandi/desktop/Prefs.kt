@@ -36,6 +36,22 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("ui_scale", 1f)
         set(v) = sp.edit().putFloat("ui_scale", v).apply()
 
+    /** cell positions per orientation: id -> [cx, cy, sx, sy] */
+    fun positions(land: Boolean): MutableMap<String, IntArray> {
+        val raw = sp.getString(if (land) "pos_l" else "pos_p", "") ?: ""
+        val m = LinkedHashMap<String, IntArray>()
+        raw.split(";").forEach { e ->
+            val i = e.lastIndexOf('=')
+            if (i <= 0) return@forEach
+            val v = e.substring(i + 1).split(",").mapNotNull { it.toIntOrNull() }
+            if (v.size == 4) m[e.substring(0, i)] = v.toIntArray()
+        }
+        return m
+    }
+    fun savePositions(land: Boolean, m: Map<String, IntArray>) {
+        sp.edit().putString(if (land) "pos_l" else "pos_p", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).apply()
+    }
+
     var widgets: List<String>
         get() = get("widgets")
         set(v) = put("widgets", v)
