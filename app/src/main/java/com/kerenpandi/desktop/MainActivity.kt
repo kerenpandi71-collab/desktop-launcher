@@ -54,6 +54,7 @@ import android.text.format.DateUtils
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -383,11 +384,11 @@ class MainActivity : Activity() {
         spring(v, DynamicAnimation.SCALE_Y, to, stiffness, damping)
     }
 
-    /** squishy press: quick sink, bouncy release */
+    /** squishy press: quick sink, bouncy release, subtle iOS-style tick on touch-down */
     private fun pressScale(v: View, to: Float = 0.92f, target: View = v) {
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> springScale(target, to, 1500f, 1f)
+                MotionEvent.ACTION_DOWN -> { target.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); springScale(target, to, 1500f, 1f) }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> springScale(target, 1f, 420f, 0.42f)
             }
             false
@@ -420,7 +421,7 @@ class MainActivity : Activity() {
         val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = rippleRadius.toFloat() }
         v.foreground = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, mask)
         v.isClickable = true
-        v.setOnClickListener { action() }
+        v.setOnClickListener { v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); action() }
     }
 
     // ================= building =================
@@ -545,13 +546,15 @@ class MainActivity : Activity() {
         val icon = ImageView(this)
         if (sys != null) icon.setImageResource(sys.res) else icon.setImageBitmap(a!!.icon)
         box.addView(icon, lp(isz, isz))
-        box.addView(text(11.5f, Color.WHITE, 1).apply {
-            text = sys?.label ?: a!!.label
-            maxLines = 2; minLines = 1
-            ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-            includeFontPadding = false
-            setShadowLayer(dq(3).toFloat(), 0f, dq(1).toFloat(), 0xB3000000.toInt())
-        }, lp(MATCH, WRAP).apply { topMargin = dq(5) })
+        if (!prefs.desktopLabelsHidden) {
+            box.addView(text(11.5f, Color.WHITE, 1).apply {
+                text = sys?.label ?: a!!.label
+                maxLines = 2; minLines = 1
+                ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+                includeFontPadding = false
+                setShadowLayer(dq(3).toFloat(), 0f, dq(1).toFloat(), 0xB3000000.toInt())
+            }, lp(MATCH, WRAP).apply { topMargin = dq(5) })
+        }
         box.contentDescription = sys?.label ?: a!!.label
         homeGrid.makeDraggable(box,
             onClick = { if (sys != null) runSys(sys) else launch(a!!, icon, false) },
@@ -759,11 +762,15 @@ class MainActivity : Activity() {
             itemAnimator = null
             setItemViewCacheSize(3)
             setHasFixedSize(true)
-            recycledViewPool.setMaxRecycledViews(0, 6)
+            recycledViewPool.setMaxRecycledViews(0, 12)
         }
         PagerSnapHelper().attachToRecyclerView(pager)
         pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                // rasterise visible pages once while swiping; drop the layers when idle
+                for (i in 0 until rv.childCount) {
+                    rv.getChildAt(i).setLayerType(if (state == RecyclerView.SCROLL_STATE_IDLE) View.LAYER_TYPE_NONE else View.LAYER_TYPE_HARDWARE, null)
+                }
                 if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
                     // stop the stagger-in animations so they don't fight the swipe
                     for (i in 0 until rv.childCount) {
@@ -782,7 +789,7 @@ class MainActivity : Activity() {
                 if (state != RecyclerView.SCROLL_STATE_IDLE) return
                 val lm = rv.layoutManager as LinearLayoutManager
                 val p = lm.findFirstCompletelyVisibleItemPosition().takeIf { it >= 0 } ?: lm.findFirstVisibleItemPosition()
-                if (p >= 0 && p != curPage) { curPage = p; updateDots() }
+                if (p >= 0 && p != curPage) { curPage = p; updateDots(); pager.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
             }
         })
         drawer.addView(pager, flp(MATCH, MATCH))
@@ -2264,6 +2271,7 @@ class MainActivity : Activity() {
             "Efek kaca (blur wallpaper)" to { enableGlass() },
             "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
+            (if (prefs.desktopLabelsHidden) "Tampilkan label ikon" else "Sembunyikan label ikon") to { closeAll(); prefs.desktopLabelsHidden = !prefs.desktopLabelsHidden; renderHome() },
             (if (prefs.hideStatusBar) "Tampilkan status bar" else "Sembunyikan status bar") to { prefs.hideStatusBar = !prefs.hideStatusBar; applySystemBars() },
             (if (prefs.headsUp) "Matikan pop-up notifikasi" else "Nyalakan pop-up notifikasi") to { prefs.headsUp = !prefs.headsUp },
             "Shizuku${if (Sh.granted()) " ✓" else ""}" to { shizukuDialog() },

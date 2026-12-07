@@ -160,6 +160,7 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
                         v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(100).start()
                     } else {
                         v.isPressed = true
+                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         v.postDelayed(longRun, (ViewConfiguration.getLongPressTimeout() * 0.8f).toLong())
                     }
                 }

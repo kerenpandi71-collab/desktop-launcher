@@ -28,6 +28,9 @@ class Prefs(ctx: Context) {
     var useShizuku: Boolean
         get() = bool("use_shizuku", true)
         set(v) = setBool("use_shizuku", v)
+    var desktopLabelsHidden: Boolean
+        get() = bool("desk_labels_hidden", false)
+        set(v) = setBool("desk_labels_hidden", v)
 
     var iconShape: Int
         get() = sp.getInt("icon_shape", 0)

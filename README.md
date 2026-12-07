@@ -1,6 +1,11 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.1.5) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.2.0) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.2.0
+- **Fitur sembunyikan label ikon desktop**: tahan desktop → menu → "Sembunyikan label ikon" — ikon tampil bersih tanpa teks (bisa dinyalakan lagi kapan saja)
+- **Swipe drawer lebih halus**: halaman drawer dirasterisasi sekali saat digeser (hardware layer) sehingga geser kiri/kanan tidak lagi tersendat, pool recycling diperbesar
+- **Animasi & haptic ala iOS**: getaran halus (tick) saat menyentuh ikon, menekan tombol, dan saat pindah halaman drawer — plus press animation spring yang squishy
 
 ## Baru di v5.1.5
 - **Reset glass ke implementasi default (GlassDrawable)**: modul `liquidglass` dihapus total dari repo — semua panel (drawer, notifikasi, QS, kalender, media) kembali memakai glass blur wallpaper bawaan launcher yang ringan
