@@ -1,6 +1,9 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.1.1) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.1.2) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.1.2
+- **Blur window lebih halus**: backdrop wallpaper glass kini di-sample di resolusi ~280px (sebelumnya ~120px) dengan radius blur proporsional — tidak lagi blocky/berpita di layar resolusi tinggi, tetap ringan untuk Helio G85
 
 ## Baru di v5.1.1
 - **Glass fork kini benar-benar terlihat**: panel memakai backdrop wallpaper blur (custom backdrop capture) — sebelumnya capture view kosong sehingga panel tampil sebagai kotak gelap polos

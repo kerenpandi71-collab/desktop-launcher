@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
 
 /**
  * Blurred + saturated copy of the home wallpaper ("liquid glass" backdrop).
- * Downscale to ~96px, 3-pass box blur (≈ gaussian) and a vibrancy boost.
+ * Downscale to ~280px, 3-pass box blur (≈ gaussian) and a vibrancy boost.
  * Cheap enough for Helio G85: runs once per wallpaper change on a worker thread.
  */
 object WallBlur {
@@ -38,7 +38,7 @@ object WallBlur {
         if (d == null) { bitmap = null; return }
         val iw = (d.intrinsicWidth.takeIf { it > 0 } ?: 540)
         val ih = (d.intrinsicHeight.takeIf { it > 0 } ?: 960)
-        val target = 120f
+        val target = 280f
         val s = target / max(iw, ih)
         val w = max(8, (iw * s).roundToInt())
         val h = max(8, (ih * s).roundToInt())
@@ -63,7 +63,7 @@ object WallBlur {
         }
         val px = IntArray(w * h)
         small.getPixels(px, 0, w, 0, 0, w, h)
-        val r = max(2, w / 14)
+        val r = max(2, w / 12)
         repeat(3) { boxBlur(px, w, h, r) }
         small.setPixels(px, 0, w, 0, 0, w, h)
         // upscale x3 with bilinear so the GPU sampler stays silky
