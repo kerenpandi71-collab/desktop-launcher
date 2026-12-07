@@ -431,7 +431,7 @@ class MainActivity : Activity() {
             elasticity = 0f
             enablePressEffect = false
             enableShadow = false
-            setGlassTint(tint, if (prefs.glassStrength == 2) 0.16f else 0.24f)
+            setGlassTint(tint, when (prefs.glassStrength) { 0 -> 0.26f; 2 -> 0.10f; else -> 0.15f })
             // panels float over the wallpaper, which is not part of the view hierarchy:
             // feed the pre-blurred wallpaper as the backdrop instead of the (empty) view capture
             setCustomBackdropCapture { rect ->
@@ -557,15 +557,15 @@ class MainActivity : Activity() {
         root.addView(scrim, flp(MATCH, MATCH))
 
         buildDrawer(w, h, statusTop + dq(16), barTop)
-        attachGlass(drawer, u(32), 0xFF18212C.toInt())
+        attachGlass(drawer, u(36), 0xFF18212C.toInt())
         buildNotifPanel()
         buildQs()
         buildCalendarPanel()
         buildMediaPanel()
-        attachGlass(notifPanel, dq(28))
-        attachGlass(qsPanel, dq(28))
-        attachGlass(calPanel, dq(28))
-        attachGlass(mediaPanel, dq(28))
+        attachGlass(notifPanel, dq(34))
+        attachGlass(qsPanel, dq(34))
+        attachGlass(calPanel, dq(34))
+        attachGlass(mediaPanel, dq(34))
         val panelBottom = h - barTop + u(14)
         panelBottomPx = panelBottom
         (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
@@ -802,7 +802,7 @@ class MainActivity : Activity() {
             elevation = u(12).toFloat()
             clipChildren = true
         }
-        roundClip(drawer, u(32).toFloat())
+        roundClip(drawer, u(36).toFloat())
 
         pageAdapter = PageAdapter()
         pager = RecyclerView(this).apply {
