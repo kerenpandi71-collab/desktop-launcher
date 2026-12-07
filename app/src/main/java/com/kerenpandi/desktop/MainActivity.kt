@@ -997,9 +997,9 @@ class MainActivity : Activity() {
 
     // ---------- taskbar (reference: floating glass chips) ----------
 
+    /** taskbar segment: transparent — the whole bar shares one glass pill */
     private fun chip(): FrameLayout = FrameLayout(this).apply {
         clipChildren = false
-        glass(this, 0x7A1C2530, u(16), 0x2EFFFFFF)
     }
 
     private fun buildTaskbar(usableW: Int, barH: Int, barBottom: Int) {
@@ -1009,7 +1009,11 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
+            // one unified glass dock (DeX / macOS style) instead of separate chips
+            setPadding(u(10), 0, u(10), 0)
+            glass(this, 0x7A1C2530, dq(26), 0x2EFFFFFF)
         }
+        fun divider() = View(this@MainActivity).apply { setBackgroundColor(0x26FFFFFF) }
 
         // nav: ≡ ○ ‹
         val nav = chip()
@@ -1161,12 +1165,15 @@ class MainActivity : Activity() {
         if (centered) {
             row.addView(leftBox, lp(sideW, MATCH))
             row.addView(View(this), lp(0, 1, 1f))
+            row.addView(divider(), lp(1, u(26)))
             row.addView(apps, lp(appsW, barH))
+            row.addView(divider(), lp(1, u(26)))
             row.addView(View(this), lp(0, 1, 1f))
             row.addView(rightBox, lp(sideW, MATCH))
         } else {
             row.addView(leftBox, lp(WRAP, MATCH))
             row.addView(apps, lp(appsW, barH).apply { leftMargin = gap })
+            row.addView(divider(), lp(1, u(26)).apply { leftMargin = gap })
             row.addView(View(this), lp(0, 1, 1f))
             row.addView(rightBox, lp(WRAP, MATCH))
         }
@@ -1512,7 +1519,7 @@ class MainActivity : Activity() {
             text = "Hapus semua"
             setPadding(dq(12), dq(8), dq(12), dq(8))
             background = ripple(Color.TRANSPARENT, 14)
-            setOnClickListener { NotifService.dismissAll(); main.postDelayed({ refreshNotifications() }, 200) }
+            setOnClickListener { notifList.removeAllViews(); NotifService.dismissAll(); main.postDelayed({ refreshNotifications() }, 200) }
         })
         notifPanel.addView(head)
         notifList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1636,7 +1643,7 @@ class MainActivity : Activity() {
         if (sbn.isClearable) top.addView(text(15f, Ui.TEXT2, 1).apply {
             text = "✕"; gravity = Gravity.CENTER
             background = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, oval(Color.WHITE))
-            setOnClickListener { card.animate().alpha(0f).translationX(card.width.toFloat()).setDuration(160).withEndAction { NotifService.dismiss(sbn.key) }.start() }
+            setOnClickListener { card.animate().alpha(0f).translationX(card.width.toFloat()).setDuration(160).withEndAction { (card.parent as? ViewGroup)?.removeView(card); NotifService.dismiss(sbn.key) }.start() }
         }, lp(dq(26), dq(26)))
         col.addView(top)
         if (title.isNotEmpty()) col.addView(text(14.5f, Ui.TEXT, 2).apply { text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
@@ -1732,7 +1739,12 @@ class MainActivity : Activity() {
                         val dx = e.rawX - downX
                         if (abs(dx) > v.width / 3) {
                             v.animate().translationX(if (dx > 0) v.width.toFloat() else -v.width.toFloat()).alpha(0f).setDuration(160)
-                                .withEndAction { NotifService.dismiss(sbn.key) }.start()
+                                .withEndAction {
+                                    // free the slot immediately so the notification below slides up
+                                    // without waiting for the system removal callback
+                                    (v.parent as? ViewGroup)?.removeView(v)
+                                    NotifService.dismiss(sbn.key)
+                                }.start()
                             return@setOnTouchListener true
                         } else if (abs(dx) > dq(10)) {
                             v.animate().translationX(0f).alpha(1f).setDuration(180).start()

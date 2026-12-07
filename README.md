@@ -1,6 +1,10 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.2.1) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.2.2) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.2.2
+- **Taskbar digabung jadi satu dock glass utuh** (gaya DeX / macOS): bukan chip terpisah lagi — satu pill kaca full-width dengan sudut membulat dan pemisah tipis di kiri-kanan tombol apps, lebih rapi di semua DPI/skala
+- **Notifikasi langsung naik mengisi posisi kosong**: setelah kartu digeser bersihkan atau ditekan ×, slotnya langsung dibebaskan tanpa menunggu balasan sistem — notifikasi berikutnya segera naik
 
 ## Baru di v5.2.1
 - **Tanpa getaran**: semua haptic getar saat sentuh dihapus — diganti efek pantulan visual (spring bounce) saat ikon, tombol, dan panel disentuh
