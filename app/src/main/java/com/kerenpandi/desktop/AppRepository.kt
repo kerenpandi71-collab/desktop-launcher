@@ -13,9 +13,11 @@ import android.graphics.LinearGradient
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Matrix
 import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import kotlin.math.max
 
 data class AppInfo(val label: String, val component: ComponentName, val icon: Bitmap) {
@@ -46,7 +48,7 @@ class AppRepository(private val ctx: Context) {
 }
 
 object IconShaper {
-    /** 0 = squircle (iOS), 1 = circle (One UI / DeX), 2 = rounded square, 3 = teardrop */
+    /** 0 = squircle (iOS), 1 = circle (One UI / DeX), 2 = rounded square, 3 = teardrop, 4 = system (adaptive icon mask) */
     fun maskPath(shape: Int, size: Float): Path = when (shape) {
         1 -> Path().apply { addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW) }
         2 -> Path().apply { addRoundRect(RectF(0f, 0f, size, size), size * 0.22f, size * 0.22f, Path.Direction.CW) }
@@ -55,6 +57,19 @@ object IconShaper {
             addRoundRect(RectF(0f, 0f, size, size), floatArrayOf(r, r, r, r, size * 0.16f, size * 0.16f, r, r), Path.Direction.CW)
         }
         else -> squirclePath(size)
+    }
+
+    /** the device's own adaptive-icon mask (API 33+), scaled into the rendered icon canvas */
+    private fun systemMask(d: Drawable, size: Int): Path? {
+        if (Build.VERSION.SDK_INT < 33 || d !is AdaptiveIconDrawable) return null
+        val mask = Path(d.iconMask ?: return null)
+        val overhang = size / 6
+        val s = (size + 2 * overhang) / 108f
+        val mtx = Matrix()
+        mtx.setScale(s, s)
+        mtx.postTranslate(-overhang.toFloat(), -overhang.toFloat())
+        mask.transform(mtx)
+        return mask
     }
 
     fun shape(d: Drawable, size: Int, shape: Int = 0): Bitmap {
@@ -82,29 +97,32 @@ object IconShaper {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val oc = Canvas(out)
         val fs = size.toFloat()
-        val mask = maskPath(shape, fs)
+        val sysMask = systemMask(d, size)
+        val mask = sysMask ?: maskPath(shape, fs)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         oc.drawPath(mask, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         oc.drawBitmap(content, 0f, 0f, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
-        // liquid-glass gloss: soft light from the top, gentle shade at the bottom
-        paint.shader = LinearGradient(0f, 0f, 0f, fs,
-            intArrayOf(0x2EFFFFFF, 0x08FFFFFF, 0x00000000, 0x14000000),
-            floatArrayOf(0f, 0.42f, 0.7f, 1f), Shader.TileMode.CLAMP)
-        oc.drawRect(0f, 0f, fs, fs, paint)
-        paint.shader = null
-        paint.xfermode = null
-        // hairline rim so icons separate from any wallpaper
-        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = max(1f, fs / 90f)
-            shader = LinearGradient(0f, 0f, fs, fs, intArrayOf(0x66FFFFFF, 0x14FFFFFF, 0x33FFFFFF), null, Shader.TileMode.CLAMP)
+        if (sysMask == null) {
+            // liquid-glass gloss: soft light from the top, gentle shade at the bottom
+            paint.shader = LinearGradient(0f, 0f, 0f, fs,
+                intArrayOf(0x2EFFFFFF, 0x08FFFFFF, 0x00000000, 0x14000000),
+                floatArrayOf(0f, 0.42f, 0.7f, 1f), Shader.TileMode.CLAMP)
+            oc.drawRect(0f, 0f, fs, fs, paint)
+            paint.shader = null
+            paint.xfermode = null
+            // hairline rim so icons separate from any wallpaper
+            val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = max(1f, fs / 90f)
+                shader = LinearGradient(0f, 0f, fs, fs, intArrayOf(0x66FFFFFF, 0x14FFFFFF, 0x33FFFFFF), null, Shader.TileMode.CLAMP)
+            }
+            oc.save()
+            oc.clipPath(mask)
+            oc.drawPath(mask, rim)
+            oc.restore()
         }
-        oc.save()
-        oc.clipPath(mask)
-        oc.drawPath(mask, rim)
-        oc.restore()
         content.recycle()
         return out
     }

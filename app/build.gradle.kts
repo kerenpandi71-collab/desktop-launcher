@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.kerenpandi.desktop"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.kerenpandi.desktop"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "5.0.1"
+        versionCode = 12
+        versionName = "5.1.0"
     }
 
     buildTypes {
@@ -31,6 +31,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":liquidglass"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")

@@ -86,6 +86,7 @@ import android.view.WindowManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import com.example.liquidglass.LiquidGlassView
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -416,6 +417,34 @@ class MainActivity : Activity() {
         v.background = GlassDrawable(v, t, radius.toFloat(), stroke, max(1f, k * 1.3f), true, sheen)
     }
 
+    /** real liquid-glass layer (LiquidGlass-Android lib) placed directly behind a floating panel */
+    private fun attachGlass(panel: View, radius: Int, tint: Int = 0xFF141B24.toInt()) {
+        val g = LiquidGlassView(this).apply {
+            cornerRadius = radius.toFloat()
+            blurAmount = 0.085f
+            saturation = 135f
+            aberrationIntensity = 1.5f
+            displacementScale = 36f
+            elasticity = 0f
+            enablePressEffect = false
+            enableShadow = false
+            setGlassTint(tint, if (prefs.glassStrength == 2) 0.2f else 0.32f)
+            visibility = View.GONE
+        }
+        root.addView(g, max(0, root.indexOfChild(panel)), flp(MATCH, MATCH))
+        glassLayers[panel] = g
+    }
+
+    /** keep the glass layer's frame identical to its panel's */
+    private fun syncGlass(panel: View) {
+        glassLayers[panel]?.let { g ->
+            val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
+            g.layoutParams = FrameLayout.LayoutParams(lp.width, lp.height, lp.gravity).apply {
+                leftMargin = lp.leftMargin; topMargin = lp.topMargin; rightMargin = lp.rightMargin; bottomMargin = lp.bottomMargin
+            }
+        }
+    }
+
     private fun tap(v: View, rippleRadius: Int = 0, action: () -> Unit) {
         val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = rippleRadius.toFloat() }
         v.foreground = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, mask)
@@ -451,6 +480,7 @@ class MainActivity : Activity() {
         val drawerOpen = built && drawer.visibility == View.VISIBLE
         root.removeAllViews()
         mediaViews.clear()
+        glassLayers.clear()
         huView = null
         buildUi(w, h)
         built = true
@@ -461,7 +491,7 @@ class MainActivity : Activity() {
         refreshNotifications()
         updateMedia()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
-        if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
+        if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f; glassLayers[drawer]?.visibility = View.VISIBLE }
     }
 
     private fun buildUi(w: Int, h: Int) {
@@ -500,14 +530,15 @@ class MainActivity : Activity() {
         root.addView(scrim, flp(MATCH, MATCH))
 
         buildDrawer(w, h, statusTop + dq(16), barTop)
+        attachGlass(drawer, u(32), 0xFF18212C)
         buildNotifPanel()
         buildQs()
         buildCalendarPanel()
         buildMediaPanel()
-        glass(notifPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(qsPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(calPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(mediaPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
+        attachGlass(notifPanel, dq(28))
+        attachGlass(qsPanel, dq(28))
+        attachGlass(calPanel, dq(28))
+        attachGlass(mediaPanel, dq(28))
         val panelBottom = h - barTop + u(14)
         panelBottomPx = panelBottom
         (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
@@ -524,6 +555,7 @@ class MainActivity : Activity() {
         (mediaPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(340), usableW - dq(16)); it.bottomMargin = panelBottom; it.leftMargin = left + u(30)
         }
+        glassLayers.keys.forEach { syncGlass(it) }
         buildTaskbar(usableW, barH, barBottom)
         buildHandle()
     }
@@ -743,7 +775,6 @@ class MainActivity : Activity() {
             elevation = u(12).toFloat()
             clipChildren = true
         }
-        glass(drawer, 0x6B18212C, u(32), 0x33FFFFFF)
         roundClip(drawer, u(32).toFloat())
 
         pageAdapter = PageAdapter()
@@ -754,10 +785,27 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             itemAnimator = null
             setItemViewCacheSize(3)
+            setHasFixedSize(true)
+            recycledViewPool.setMaxRecycledViews(0, 6)
         }
         PagerSnapHelper().attachToRecyclerView(pager)
         pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    // stop the stagger-in animations so they don't fight the swipe
+                    for (i in 0 until rv.childCount) {
+                        val page = rv.getChildAt(i) as? LinearLayout ?: continue
+                        for (r in 0 until page.childCount) {
+                            val row = page.getChildAt(r) as? LinearLayout ?: continue
+                            for (c in 0 until row.childCount) {
+                                val cell = row.getChildAt(c)
+                                cell.animate().cancel()
+                                cell.alpha = 1f; cell.translationY = 0f; cell.scaleX = 1f; cell.scaleY = 1f
+                            }
+                        }
+                    }
+                    return
+                }
                 if (state != RecyclerView.SCROLL_STATE_IDLE) return
                 val lm = rv.layoutManager as LinearLayoutManager
                 val p = lm.findFirstCompletelyVisibleItemPosition().takeIf { it >= 0 } ?: lm.findFirstVisibleItemPosition()
@@ -815,6 +863,7 @@ class MainActivity : Activity() {
         val bottomMargin = max(h - drawerBarTop + u(23), imeBottom + u(12))
         val dh = max(u(260), h - drawerTop - bottomMargin)
         (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomMargin; drawer.layoutParams = it }
+        syncGlass(drawer)
         val sp = drawer.getChildAt(2)
         (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); sp.layoutParams = it }
         // pager stops above the dots + search pill
@@ -1125,7 +1174,7 @@ class MainActivity : Activity() {
 
         val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
         leftItems.forEachIndexed { i, (v, wv) -> leftBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
+        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL; clipChildren = false }
         rightItems.forEachIndexed { i, (v, wv) -> rightBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
         if (centered) {
             row.addView(leftBox, lp(sideW, MATCH))
@@ -1219,6 +1268,7 @@ class MainActivity : Activity() {
     private class MediaViews(val art: ImageView, val title: TextView, val artist: TextView, val play: ImageView,
                              val seek: SeekBar?, val pos: TextView?, val dur: TextView?, val line: View?)
     private val mediaViews = ArrayList<MediaViews>()
+    private val glassLayers = HashMap<View, LiquidGlassView>()
     private lateinit var mediaPanel: LinearLayout
     private var seeking = false
 
@@ -2102,6 +2152,7 @@ class MainActivity : Activity() {
         v.animate().cancel()
         val fromTray = v !== drawer
         v.visibility = View.VISIBLE
+        glassLayers[v]?.visibility = View.VISIBLE
         v.alpha = 0f
         v.translationY = dq(if (fromTray) 18 else 28).toFloat()
         v.scaleX = 0.94f; v.scaleY = 0.94f
@@ -2145,7 +2196,7 @@ class MainActivity : Activity() {
         listOf(R.id.spring_sx, R.id.spring_sy, R.id.spring_ty).forEach { (v.getTag(it) as? SpringAnimation)?.cancel() }
         v.animate().alpha(0f).translationY(dq(14).toFloat()).scaleX(0.94f).scaleY(0.9f)
             .setDuration(140).setInterpolator(accelerate).withLayer()
-            .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f; v.setLayerType(View.LAYER_TYPE_NONE, null) }.start()
+            .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f; v.setLayerType(View.LAYER_TYPE_NONE, null); glassLayers[v]?.visibility = View.GONE }.start()
     }
 
     private fun openDrawer(focusSearch: Boolean) {
@@ -2253,7 +2304,7 @@ class MainActivity : Activity() {
     }
 
     private fun pickIconShape() {
-        val labels = arrayOf("Squircle (iOS)", "Lingkaran (DeX / One UI)", "Kotak membulat", "Tetes air")
+        val labels = arrayOf("Squircle (iOS)", "Lingkaran (DeX / One UI)", "Kotak membulat", "Tetes air", "Sistem (adaptif HP)")
         AlertDialog.Builder(this, dialogTheme())
             .setTitle("Bentuk ikon")
             .setSingleChoiceItems(labels, prefs.iconShape) { d, i -> prefs.iconShape = i; d.dismiss(); loadApps() }
