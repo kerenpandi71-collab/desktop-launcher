@@ -97,7 +97,10 @@ object IconShaper {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val oc = Canvas(out)
         val fs = size.toFloat()
-        val sysMask = systemMask(d, size)
+        // Respect the user's selected shape for every mode except "System".
+        // Previously every adaptive icon was forcibly clipped to the device mask,
+        // making the other shape selections appear broken for those apps.
+        val sysMask = if (shape == 4) systemMask(d, size) else null
         val mask = sysMask ?: maskPath(shape, fs)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         oc.drawPath(mask, paint)

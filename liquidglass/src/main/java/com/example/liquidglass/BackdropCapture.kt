@@ -72,7 +72,7 @@ internal class BackdropCapture {
         // host 不是玻璃的祖先（同级/跨层级/跨 window 的背景来源）时为 null，
         // 这种情况没有重入风险，整棵照常画。
         val branch = childOnPathTo(host, glass)
-        drawContent(canvas, host, branch ?: glass)
+        drawContent(canvas, host, branch ?: glass, branch)
         if (branch == null || branch === glass) return
 
         // 分支刚才被跳过了，这里单独补画（坐标取屏幕差，自带滚动/平移）
@@ -91,13 +91,26 @@ internal class BackdropCapture {
     }
 
     /** 画 [host] 自身，期间把 [hidden] 置为 INVISIBLE 让 dispatchDraw 跳过它 */
-    private fun drawContent(canvas: Canvas, host: View, hidden: View) {
+    private fun drawContent(canvas: Canvas, host: View, hidden: View, branch: View?) {
         val save = canvas.save()
         // 公开的 View.draw(Canvas) 不带滚动偏移（框架是在 updateDisplayListIfDirty
         // 里补的），这里补上，否则滚动容器作为背景来源时内容会整体错位
         canvas.translate(-host.scrollX.toFloat(), -host.scrollY.toFloat())
         // setTransitionVisibility 只改可见性标志、不触发 invalidate
         hidden.setTransitionVisibility(View.INVISIBLE)
+        val hiddenLaterSiblings = ArrayList<View>()
+        if (branch != null && host is ViewGroup) {
+            val branchIndex = host.indexOfChild(branch)
+            if (branchIndex >= 0) {
+                for (i in branchIndex + 1 until host.childCount) {
+                    val sibling = host.getChildAt(i)
+                    if (sibling.visibility == View.VISIBLE) {
+                        sibling.setTransitionVisibility(View.INVISIBLE)
+                        hiddenLaterSiblings.add(sibling)
+                    }
+                }
+            }
+        }
         val nested = depth > 0
         if (nested) hideOtherGlass(host, hidden)
         depth++
@@ -109,6 +122,7 @@ internal class BackdropCapture {
                 for (v in nestedHidden) v.setTransitionVisibility(View.VISIBLE)
                 nestedHidden.clear()
             }
+            for (v in hiddenLaterSiblings) v.setTransitionVisibility(View.VISIBLE)
             hidden.setTransitionVisibility(View.VISIBLE)
             canvas.restoreToCount(save)
         }
