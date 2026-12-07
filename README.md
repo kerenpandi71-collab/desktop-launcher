@@ -1,6 +1,14 @@
 # Desktop Launcher
 
-Launcher Android desktop (v4.0.0) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v4.3.0) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v4.3.0
+- **Liquid glass**: blur wallpaper lebih halus (box blur 3 lapis + vibrancy), kilau specular di tepi atas, rim refraksi bergradasi, bayangan mengikuti sudut membulat
+- **Kejernihan kaca**: Buram / Seimbang / Jernih (tahan desktop → menu)
+- **Bentuk ikon**: Squircle iOS, Lingkaran DeX, Kotak membulat, Tetes air + kilau glossy dan rim tipis
+- **Animasi pegas (spring physics)**: tekan ikon membal, panel muncul dengan efek morph, ikon drawer muncul berurutan, taskbar memantul halus
+- **Taskbar overlay**: dock kaca melayang di atas semua aplikasi (Recent/Home/Kembali, tombol aplikasi, app terakhir + indikator aktif, notifikasi, QS, jam, baterai). Tahan ikon = buka di jendela. Geser bawah / panah untuk sembunyi, ketuk pegangan untuk muncul. Memakai layanan aksesibilitas, tanpa izin overlay atau notifikasi tetap.
+
 
 ## Home
 - Pill **Search Google** (dengan mic) dan **Ask Perplexity AI** di kiri atas

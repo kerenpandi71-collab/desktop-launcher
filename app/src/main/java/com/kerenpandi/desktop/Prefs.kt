@@ -32,6 +32,19 @@ class Prefs(ctx: Context) {
         get() = bool("ff_hint", false)
         set(v) = setBool("ff_hint", v)
 
+    var iconShape: Int
+        get() = sp.getInt("icon_shape", 0)
+        set(v) = sp.edit().putInt("icon_shape", v).apply()
+    var overlayTaskbar: Boolean
+        get() = bool("overlay_tb", true)
+        set(v) = setBool("overlay_tb", v)
+    var overlayHidden: Boolean
+        get() = bool("overlay_hidden", false)
+        set(v) = setBool("overlay_hidden", v)
+    var glassStrength: Int
+        get() = sp.getInt("glass_strength", 1)
+        set(v) = sp.edit().putInt("glass_strength", v).apply()
+
     var uiScale: Float
         get() = sp.getFloat("ui_scale", 1f)
         set(v) = sp.edit().putFloat("ui_scale", v).apply()

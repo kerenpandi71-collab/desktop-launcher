@@ -11,8 +11,8 @@ android {
         applicationId = "com.kerenpandi.desktop"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "4.2.0"
+        versionCode = 8
+        versionName = "4.3.0"
     }
 
     buildTypes {
@@ -33,5 +33,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 }

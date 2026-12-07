@@ -71,6 +71,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -231,6 +234,7 @@ class MainActivity : Activity() {
         loadApps()
         loadBlur()
         maybeAskStorage()
+        handleExtra(intent)
     }
 
     override fun onStart() {
@@ -267,6 +271,14 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         closeAll()
+        handleExtra(intent)
+    }
+
+    private var pendingDrawer = false
+    private fun handleExtra(i: Intent?) {
+        if (i == null || !i.getBooleanExtra(NavService.EXTRA_DRAWER, false)) return
+        i.removeExtra(NavService.EXTRA_DRAWER)
+        if (built) root.postDelayed({ openDrawer(false) }, 120) else pendingDrawer = true
     }
 
     @Deprecated("Deprecated in Java")
@@ -310,12 +322,41 @@ class MainActivity : Activity() {
 
     private fun plainIcon(res: Int) = ImageView(this).apply { setImageResource(res) }
 
-    private fun pressScale(v: View, to: Float = 0.95f) {
-        v.setOnTouchListener { view, e ->
+    /** physics spring on a view property (Launcher3 / iOS feel), reuses one animation per property */
+    private fun spring(v: View, prop: DynamicAnimation.ViewProperty, to: Float, stiffness: Float = 600f, damping: Float = 0.62f, end: (() -> Unit)? = null) {
+        val key = when (prop) {
+            DynamicAnimation.SCALE_X -> R.id.spring_sx
+            DynamicAnimation.SCALE_Y -> R.id.spring_sy
+            DynamicAnimation.TRANSLATION_Y -> R.id.spring_ty
+            DynamicAnimation.TRANSLATION_X -> R.id.spring_tx
+            else -> R.id.spring_a
+        }
+        val anim = (v.getTag(key) as? SpringAnimation) ?: SpringAnimation(v, prop).also { v.setTag(key, it) }
+        anim.cancel()
+        anim.setSpring(SpringForce(to).setStiffness(stiffness).setDampingRatio(damping))
+        if (prop == DynamicAnimation.SCALE_X || prop == DynamicAnimation.SCALE_Y) anim.setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE)
+        if (end != null) {
+            anim.addEndListener(object : DynamicAnimation.OnAnimationEndListener {
+                override fun onAnimationEnd(a: DynamicAnimation<*>?, canceled: Boolean, value: Float, velocity: Float) {
+                    a?.removeEndListener(this)
+                    if (!canceled) end()
+                }
+            })
+        }
+        anim.start()
+    }
+
+    private fun springScale(v: View, to: Float, stiffness: Float = 600f, damping: Float = 0.62f) {
+        spring(v, DynamicAnimation.SCALE_X, to, stiffness, damping)
+        spring(v, DynamicAnimation.SCALE_Y, to, stiffness, damping)
+    }
+
+    /** squishy press: quick sink, bouncy release */
+    private fun pressScale(v: View, to: Float = 0.92f, target: View = v) {
+        v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> view.animate().scaleX(to).scaleY(to).setDuration(90).start()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(OvershootInterpolator(2.5f)).start()
+                MotionEvent.ACTION_DOWN -> springScale(target, to, 1500f, 1f)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> springScale(target, 1f, 420f, 0.42f)
             }
             false
         }
@@ -335,7 +376,12 @@ class MainActivity : Activity() {
     }
 
     private fun glass(v: View, tint: Int, radius: Number, stroke: Int = 0x24FFFFFF) {
-        v.background = GlassDrawable(v, tint, radius.toFloat(), stroke, max(1f, k * 1.2f))
+        // glass clarity: 0 = frosted (more tint), 1 = balanced, 2 = clear liquid glass
+        val m = when (prefs.glassStrength) { 0 -> 1.18f; 2 -> 0.62f; else -> 0.86f }
+        val a = (Color.alpha(tint) * m).roundToInt().coerceIn(0x30, 0xF5)
+        val t = Color.argb(a, Color.red(tint), Color.green(tint), Color.blue(tint))
+        val sheen = if (prefs.glassStrength == 2) 1.25f else 1f
+        v.background = GlassDrawable(v, t, radius.toFloat(), stroke, max(1f, k * 1.3f), true, sheen)
     }
 
     private fun tap(v: View, rippleRadius: Int = 0, action: () -> Unit) {
@@ -382,6 +428,7 @@ class MainActivity : Activity() {
         updateMedia()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
         if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
+        if (pendingDrawer) { pendingDrawer = false; root.postDelayed({ openDrawer(false) }, 150) }
     }
 
     private fun buildUi(w: Int, h: Int) {
@@ -591,8 +638,18 @@ class MainActivity : Activity() {
         private fun cell(iconSize: Int): LinearLayout = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x2EFFFFFF)
-            addView(ImageView(this@MainActivity).apply { tag = "i"; elevation = u(3).toFloat() }, lp(iconSize, iconSize))
+            background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x1FFFFFFF)
+            val iv = ImageView(this@MainActivity).apply {
+                tag = "i"; elevation = u(4).toFloat()
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        val r = if (prefs.iconShape == 1) view.width / 2f else view.width * 0.24f
+                        outline.setRoundRect(0, 0, view.width, view.height, r)
+                    }
+                }
+            }
+            addView(iv, lp(iconSize, iconSize))
+            pressScale(this, 0.86f, iv)
             addView(dtext(15, 0xFFF4F6F9.toInt()).apply {
                 tag = "l"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
                 setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
@@ -754,6 +811,9 @@ class MainActivity : Activity() {
             "Tambah widget" to { closeAll(); pickWidget() },
             "Ganti wallpaper" to { pickWallpaper() },
             "Efek kaca (blur wallpaper)" to { enableGlass() },
+            "Kejernihan kaca" to { closeAll(); pickGlass() },
+            "Bentuk ikon" to { closeAll(); pickIconShape() },
+            "Taskbar overlay di atas aplikasi" to { closeAll(); setupOverlay() },
             "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
         ))
     }
@@ -1350,7 +1410,11 @@ class MainActivity : Activity() {
         addView(text(11.5f, 0xE6EEF2F7.toInt(), 1).apply {
             text = label; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
         }, lp(MATCH, WRAP).apply { topMargin = dq(7) })
-        circle.setOnClickListener { action() }
+        circle.setOnClickListener {
+            circle.scaleX = 0.82f; circle.scaleY = 0.82f
+            springScale(circle, 1f, 500f, 0.4f)
+            action()
+        }
         if (onLong != null) circle.setOnLongClickListener { onLong(); true }
         pressScale(circle, 0.9f)
         qsTiles[id] = this
@@ -1641,16 +1705,37 @@ class MainActivity : Activity() {
         val pw = if (v.width > 0) v.width.toFloat() else lpw.coerceAtLeast(0).toFloat()
         v.pivotX = if (fromTray) pw else pw / 2f
         v.pivotY = if (v.height > 0) v.height.toFloat() else dq(400).toFloat()
-        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-            .setDuration(if (fromTray) 220 else 260).setInterpolator(emphasized)
-            .withLayer().start()
+        // liquid morph: starts slightly squashed, springs into shape
+        v.scaleX = 0.9f; v.scaleY = 0.82f
+        v.animate().alpha(1f).setDuration(150).setInterpolator(DecelerateInterpolator()).start()
+        spring(v, DynamicAnimation.TRANSLATION_Y, 0f, 520f, 0.78f)
+        spring(v, DynamicAnimation.SCALE_X, 1f, 480f, 0.66f)
+        spring(v, DynamicAnimation.SCALE_Y, 1f, 420f, 0.6f)
         scrim.visibility = View.VISIBLE
+    }
+
+    /** cascade the visible drawer icons in, like Launchpad */
+    private fun staggerDrawer() {
+        val lm = drawerGrid.layoutManager ?: return
+        var n = 0
+        for (i in 0 until lm.childCount) {
+            val c = lm.getChildAt(i) ?: continue
+            c.animate().cancel()
+            c.alpha = 0f
+            c.translationY = u(26).toFloat()
+            c.scaleX = 0.9f; c.scaleY = 0.9f
+            c.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setStartDelay((60 + min(n, 28) * 11).toLong()).setDuration(300)
+                .setInterpolator(emphasized).start()
+            n++
+        }
     }
 
     private fun hidePanel(v: View) {
         if (v.visibility != View.VISIBLE) return
         v.animate().cancel()
-        v.animate().alpha(0f).translationY(dq(12).toFloat()).scaleX(0.96f).scaleY(0.96f)
+        listOf(R.id.spring_sx, R.id.spring_sy, R.id.spring_ty).forEach { (v.getTag(it) as? SpringAnimation)?.cancel() }
+        v.animate().alpha(0f).translationY(dq(14).toFloat()).scaleX(0.94f).scaleY(0.9f)
             .setDuration(140).setInterpolator(accelerate).withLayer()
             .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f }.start()
     }
@@ -1663,6 +1748,7 @@ class MainActivity : Activity() {
             filterDrawer()
             drawerGrid.scrollToPosition(0)
             showPanel(drawer)
+            drawerGrid.post { staggerDrawer() }
         }
         if (focusSearch) {
             search.requestFocus()
@@ -1705,6 +1791,7 @@ class MainActivity : Activity() {
     private fun setTaskbarHidden(hidden: Boolean) {
         prefs.taskbarHidden = hidden
         taskbar.animate().cancel()
+        (taskbar.getTag(R.id.spring_ty) as? SpringAnimation)?.cancel()
         if (hidden) {
             closeAll()
             taskbar.animate().translationY((taskbar.height + u(20)).toFloat()).setDuration(180).setInterpolator(accelerate).withLayer()
@@ -1718,7 +1805,7 @@ class MainActivity : Activity() {
             handle.visibility = View.GONE
             taskbar.visibility = View.VISIBLE
             taskbar.translationY = u(90).toFloat()
-            taskbar.animate().translationY(0f).setDuration(260).setInterpolator(emphasized).withLayer().start()
+            spring(taskbar, DynamicAnimation.TRANSLATION_Y, 0f, 380f, 0.72f)
         }
     }
 
@@ -1745,10 +1832,52 @@ class MainActivity : Activity() {
             "Ukuran UI (${(prefs.uiScale * 100).roundToInt()}%)" to { pickUiScale() },
             "Ganti wallpaper" to { pickWallpaper() },
             "Efek kaca (blur wallpaper)" to { enableGlass() },
+            "Kejernihan kaca" to { closeAll(); pickGlass() },
+            "Bentuk ikon" to { closeAll(); pickIconShape() },
+            "Taskbar overlay di atas aplikasi" to { closeAll(); setupOverlay() },
             "Tombol navigasi (aksesibilitas)" to { openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
             "Akses notifikasi & media" to { openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
             "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
         ))
+    }
+
+    private fun pickIconShape() {
+        val labels = arrayOf("Squircle (iOS)", "Lingkaran (DeX / One UI)", "Kotak membulat", "Tetes air")
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Bentuk ikon")
+            .setSingleChoiceItems(labels, prefs.iconShape) { d, i -> prefs.iconShape = i; d.dismiss(); loadApps() }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun pickGlass() {
+        val labels = arrayOf("Buram (frosted)", "Seimbang", "Jernih (liquid glass)")
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Kejernihan kaca")
+            .setSingleChoiceItems(labels, prefs.glassStrength) { d, i -> prefs.glassStrength = i; d.dismiss(); lastSig = ""; scheduleBuild() }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun setupOverlay() {
+        val on = prefs.overlayTaskbar
+        val ready = NavService.enabled(this)
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Taskbar overlay")
+            .setMessage(
+                (if (on) "Status: AKTIF. " else "Status: MATI. ") +
+                    "Taskbar kaca melayang muncul di atas aplikasi lain (Kembali/Home/Recent, aplikasi terakhir, notifikasi, QS, jam). " +
+                    "Geser ke bawah atau tekan panah untuk menyembunyikan, ketuk pegangan untuk memunculkan lagi.\n\n" +
+                    (if (ready) "Layanan aksesibilitas sudah aktif." else "Butuh layanan aksesibilitas \"Desktop Launcher\" (tanpa izin overlay tambahan).")
+            )
+            .setPositiveButton(if (on) "Matikan" else "Aktifkan") { _, _ ->
+                prefs.overlayTaskbar = !on
+                if (!on && !ready) openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                else toast(if (!on) "Taskbar overlay aktif" else "Taskbar overlay dimatikan")
+            }
+            .setNeutralButton("Aksesibilitas") { _, _ -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun pickUiScale() {

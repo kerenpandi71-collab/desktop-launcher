@@ -9,9 +9,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.LinearGradient
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import kotlin.math.max
 
 data class AppInfo(val label: String, val component: ComponentName, val icon: Bitmap) {
     val key: String get() = component.flattenToString()
@@ -22,6 +27,7 @@ class AppRepository(private val ctx: Context) {
     fun load(): List<AppInfo> {
         val pm = ctx.packageManager
         val size = ctx.dp(60).coerceIn(112, 192)
+        val shape = Prefs(ctx).iconShape
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return pm.queryIntentActivities(intent, 0)
             .filter { it.activityInfo.packageName != ctx.packageName }
@@ -30,7 +36,7 @@ class AppRepository(private val ctx: Context) {
                     AppInfo(
                         ri.loadLabel(pm).toString(),
                         ComponentName(ri.activityInfo.packageName, ri.activityInfo.name),
-                        IconShaper.shape(ri.loadIcon(pm), size)
+                        IconShaper.shape(ri.loadIcon(pm), size, shape)
                     )
                 }.getOrNull()
             }
@@ -40,7 +46,18 @@ class AppRepository(private val ctx: Context) {
 }
 
 object IconShaper {
-    fun shape(d: Drawable, size: Int): Bitmap {
+    /** 0 = squircle (iOS), 1 = circle (One UI / DeX), 2 = rounded square, 3 = teardrop */
+    fun maskPath(shape: Int, size: Float): Path = when (shape) {
+        1 -> Path().apply { addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW) }
+        2 -> Path().apply { addRoundRect(RectF(0f, 0f, size, size), size * 0.22f, size * 0.22f, Path.Direction.CW) }
+        3 -> Path().apply {
+            val r = size / 2f
+            addRoundRect(RectF(0f, 0f, size, size), floatArrayOf(r, r, r, r, size * 0.16f, size * 0.16f, r, r), Path.Direction.CW)
+        }
+        else -> squirclePath(size)
+    }
+
+    fun shape(d: Drawable, size: Int, shape: Int = 0): Bitmap {
         val content = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(content)
         if (d is AdaptiveIconDrawable) {
@@ -64,10 +81,30 @@ object IconShaper {
         }
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val oc = Canvas(out)
+        val fs = size.toFloat()
+        val mask = maskPath(shape, fs)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        oc.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+        oc.drawPath(mask, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         oc.drawBitmap(content, 0f, 0f, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+        // liquid-glass gloss: soft light from the top, gentle shade at the bottom
+        paint.shader = LinearGradient(0f, 0f, 0f, fs,
+            intArrayOf(0x2EFFFFFF, 0x08FFFFFF, 0x00000000, 0x14000000),
+            floatArrayOf(0f, 0.42f, 0.7f, 1f), Shader.TileMode.CLAMP)
+        oc.drawRect(0f, 0f, fs, fs, paint)
+        paint.shader = null
+        paint.xfermode = null
+        // hairline rim so icons separate from any wallpaper
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(1f, fs / 90f)
+            shader = LinearGradient(0f, 0f, fs, fs, intArrayOf(0x66FFFFFF, 0x14FFFFFF, 0x33FFFFFF), null, Shader.TileMode.CLAMP)
+        }
+        oc.save()
+        oc.clipPath(mask)
+        oc.drawPath(mask, rim)
+        oc.restore()
         content.recycle()
         return out
     }
