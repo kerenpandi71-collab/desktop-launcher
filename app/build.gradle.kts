@@ -11,8 +11,8 @@ android {
         applicationId = "com.kerenpandi.desktop"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "5.1.4"
+        versionCode = 17
+        versionName = "5.1.5"
     }
 
     buildTypes {
@@ -31,7 +31,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":liquidglass"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")

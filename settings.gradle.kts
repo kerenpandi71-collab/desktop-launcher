@@ -5,4 +5,3 @@ dependencyResolutionManagement {
 }
 rootProject.name = "DesktopLauncher"
 include(":app")
-include(":liquidglass")

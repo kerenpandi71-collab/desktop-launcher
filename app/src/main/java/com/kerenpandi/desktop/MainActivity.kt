@@ -21,11 +21,8 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Outline
-import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -89,7 +86,6 @@ import android.view.WindowManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
-import com.example.liquidglass.LiquidGlassView
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -420,58 +416,6 @@ class MainActivity : Activity() {
         v.background = GlassDrawable(v, t, radius.toFloat(), stroke, max(1f, k * 1.3f), true, sheen)
     }
 
-    /** real liquid-glass layer (LiquidGlass-Android lib) placed directly behind a floating panel */
-    private fun attachGlass(panel: View, radius: Int, tint: Int = 0xFF141B24.toInt()) {
-        val g = LiquidGlassView(this).apply {
-            cornerRadius = radius.toFloat()
-            blurAmount = 0.06f
-            saturation = 108f
-            aberrationIntensity = 1.5f
-            displacementScale = 36f
-            elasticity = 0f
-            enablePressEffect = false
-            enableShadow = false
-            setGlassTint(tint, when (prefs.glassStrength) { 0 -> 0.26f; 2 -> 0.10f; else -> 0.15f })
-            // panels float over the wallpaper, which is not part of the view hierarchy:
-            // feed the pre-blurred wallpaper as the backdrop instead of the (empty) view capture
-            setCustomBackdropCapture { rect ->
-                wallpaperBackdrop(this, rect.width().toInt(), rect.height().toInt())
-            }
-            visibility = View.GONE
-        }
-        root.addView(g, max(0, root.indexOfChild(panel)), flp(MATCH, MATCH))
-        glassLayers[panel] = g
-    }
-
-    /** cover-fit sample of the blurred wallpaper for the screen area covered by v */
-    private fun wallpaperBackdrop(v: View, w: Int, h: Int): Bitmap {
-        val bw = w.coerceAtLeast(1); val bh = h.coerceAtLeast(1)
-        val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-        val src = WallBlur.bitmap?.takeIf { !it.isRecycled }
-        if (src == null) { out.eraseColor(0xE6141B24.toInt()); return out }
-        val c = Canvas(out)
-        val loc = IntArray(2); v.getLocationOnScreen(loc)
-        val dm = v.resources.displayMetrics
-        val sw = v.rootView.width.takeIf { it > 0 } ?: dm.widthPixels
-        val sh = v.rootView.height.takeIf { it > 0 } ?: dm.heightPixels
-        val scale = max(sw / src.width.toFloat(), sh / src.height.toFloat())
-        val ox = (sw - src.width * scale) / 2f - loc[0]
-        val oy = (sh - src.height * scale) / 2f - loc[1]
-        val m = Matrix(); m.setScale(scale, scale); m.postTranslate(ox, oy)
-        c.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
-        return out
-    }
-
-    /** keep the glass layer's frame identical to its panel's */
-    private fun syncGlass(panel: View) {
-        glassLayers[panel]?.let { g ->
-            val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
-            g.layoutParams = FrameLayout.LayoutParams(lp.width, lp.height, lp.gravity).apply {
-                leftMargin = lp.leftMargin; topMargin = lp.topMargin; rightMargin = lp.rightMargin; bottomMargin = lp.bottomMargin
-            }
-        }
-    }
-
     private fun tap(v: View, rippleRadius: Int = 0, action: () -> Unit) {
         val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = rippleRadius.toFloat() }
         v.foreground = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, mask)
@@ -507,7 +451,6 @@ class MainActivity : Activity() {
         val drawerOpen = built && drawer.visibility == View.VISIBLE
         root.removeAllViews()
         mediaViews.clear()
-        glassLayers.clear()
         huView = null
         buildUi(w, h)
         built = true
@@ -518,7 +461,7 @@ class MainActivity : Activity() {
         refreshNotifications()
         updateMedia()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
-        if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f; glassLayers[drawer]?.visibility = View.VISIBLE }
+        if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
     }
 
     private fun buildUi(w: Int, h: Int) {
@@ -557,15 +500,14 @@ class MainActivity : Activity() {
         root.addView(scrim, flp(MATCH, MATCH))
 
         buildDrawer(w, h, statusTop + dq(16), barTop)
-        attachGlass(drawer, u(36), 0xFF18212C.toInt())
         buildNotifPanel()
         buildQs()
         buildCalendarPanel()
         buildMediaPanel()
-        attachGlass(notifPanel, dq(34))
-        attachGlass(qsPanel, dq(34))
-        attachGlass(calPanel, dq(34))
-        attachGlass(mediaPanel, dq(34))
+        glass(notifPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
+        glass(qsPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
+        glass(calPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
+        glass(mediaPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
         val panelBottom = h - barTop + u(14)
         panelBottomPx = panelBottom
         (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
@@ -582,7 +524,6 @@ class MainActivity : Activity() {
         (mediaPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(340), usableW - dq(16)); it.bottomMargin = panelBottom; it.leftMargin = left + u(30)
         }
-        glassLayers.keys.forEach { syncGlass(it) }
         buildTaskbar(usableW, barH, barBottom)
         buildHandle()
     }
@@ -806,7 +747,8 @@ class MainActivity : Activity() {
             elevation = u(12).toFloat()
             clipChildren = true
         }
-        roundClip(drawer, u(36).toFloat())
+        glass(drawer, 0x6B18212C, u(32), 0x33FFFFFF)
+        roundClip(drawer, u(32).toFloat())
 
         pageAdapter = PageAdapter()
         pager = RecyclerView(this).apply {
@@ -894,7 +836,6 @@ class MainActivity : Activity() {
         val bottomMargin = max(h - drawerBarTop + u(23), imeBottom + u(12))
         val dh = max(u(260), h - drawerTop - bottomMargin)
         (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomMargin; drawer.layoutParams = it }
-        syncGlass(drawer)
         val sp = drawer.getChildAt(2)
         (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); sp.layoutParams = it }
         // pager stops above the dots + search pill
@@ -1299,7 +1240,6 @@ class MainActivity : Activity() {
     private class MediaViews(val art: ImageView, val title: TextView, val artist: TextView, val play: ImageView,
                              val seek: SeekBar?, val pos: TextView?, val dur: TextView?, val line: View?)
     private val mediaViews = ArrayList<MediaViews>()
-    private val glassLayers = HashMap<View, LiquidGlassView>()
     private lateinit var mediaPanel: LinearLayout
     private var seeking = false
 
@@ -2183,7 +2123,6 @@ class MainActivity : Activity() {
         v.animate().cancel()
         val fromTray = v !== drawer
         v.visibility = View.VISIBLE
-        glassLayers[v]?.visibility = View.VISIBLE
         v.alpha = 0f
         v.translationY = dq(if (fromTray) 18 else 28).toFloat()
         v.scaleX = 0.94f; v.scaleY = 0.94f
@@ -2227,7 +2166,7 @@ class MainActivity : Activity() {
         listOf(R.id.spring_sx, R.id.spring_sy, R.id.spring_ty).forEach { (v.getTag(it) as? SpringAnimation)?.cancel() }
         v.animate().alpha(0f).translationY(dq(14).toFloat()).scaleX(0.94f).scaleY(0.9f)
             .setDuration(140).setInterpolator(accelerate).withLayer()
-            .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f; v.setLayerType(View.LAYER_TYPE_NONE, null); glassLayers[v]?.visibility = View.GONE }.start()
+            .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f; v.setLayerType(View.LAYER_TYPE_NONE, null) }.start()
     }
 
     private fun openDrawer(focusSearch: Boolean) {
