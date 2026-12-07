@@ -38,7 +38,7 @@ object WallBlur {
         if (d == null) { bitmap = null; return }
         val iw = (d.intrinsicWidth.takeIf { it > 0 } ?: 540)
         val ih = (d.intrinsicHeight.takeIf { it > 0 } ?: 960)
-        val target = 96f
+        val target = 120f
         val s = target / max(iw, ih)
         val w = max(8, (iw * s).roundToInt())
         val h = max(8, (ih * s).roundToInt())
@@ -46,7 +46,7 @@ object WallBlur {
         val c = Canvas(small)
         val p = Paint(Paint.FILTER_BITMAP_FLAG)
         // vibrancy: +45% saturation, slight brightness lift (iOS-like material)
-        val cm = ColorMatrix().apply { setSaturation(1.45f) }
+        val cm = ColorMatrix().apply { setSaturation(1.6f) }
         cm.postConcat(ColorMatrix(floatArrayOf(
             1.04f, 0f, 0f, 0f, 6f,
             0f, 1.04f, 0f, 0f, 6f,
@@ -63,7 +63,7 @@ object WallBlur {
         }
         val px = IntArray(w * h)
         small.getPixels(px, 0, w, 0, 0, w, h)
-        val r = max(2, w / 16)
+        val r = max(2, w / 14)
         repeat(3) { boxBlur(px, w, h, r) }
         small.setPixels(px, 0, w, 0, 0, w, h)
         // upscale x3 with bilinear so the GPU sampler stays silky
@@ -99,13 +99,14 @@ object WallBlur {
 }
 
 /**
- * Liquid-glass rounded material:
+ * Liquid-glass rounded material (v5, closer to iOS 26 / One UI 8 glass):
  *  1. blurred, saturated wallpaper sampled exactly behind the view
- *  2. tint layer
- *  3. specular sheen on the top edge (light coming from above)
- *  4. refraction rim: bright top-left edge fading to a softer bottom-right edge
- *  5. faint inner rim for depth
- * Outline is rounded so elevation shadows follow the shape.
+ *  2. light neutral tint (not a muddy navy)
+ *  3. lens edge: the backdrop is re-sampled slightly magnified inside a thin ring,
+ *     so the border "bends" the wallpaper like real thick glass
+ *  4. specular highlight from the top-left, soft inner shade at the bottom
+ *  5. hairline rim
+ * Everything is pre-computed in onBoundsChange; draw() is only a few drawRoundRect calls (G85 friendly).
  */
 class GlassDrawable(
     private val host: View,
@@ -117,31 +118,48 @@ class GlassDrawable(
     private val sheen: Float = 1f
 ) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val lp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val hp = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shp = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val ip = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rf = RectF()
     private val loc = IntArray(2)
+    private val ring = android.graphics.Path().apply { fillType = android.graphics.Path.FillType.EVEN_ODD }
 
     private val shaderM = Matrix()
+    private val lensM = Matrix()
     private var shaderBmp: Bitmap? = null
     private var shader: BitmapShader? = null
+    private var lensShader: BitmapShader? = null
     private var sheenShader: Shader? = null
+    private var shadeShader: Shader? = null
     private var rimShader: Shader? = null
+    private var lensW = 0f
 
     override fun onBoundsChange(b: Rect) {
         super.onBoundsChange(b)
         if (b.isEmpty) return
-        val a = (0x30 * sheen).toInt().coerceIn(0, 255)
-        sheenShader = LinearGradient(0f, b.top.toFloat(), 0f, b.top + min(b.height() * 0.55f, radius * 2.4f + 1f),
-            intArrayOf(Color.argb(a, 255, 255, 255), Color.argb(a / 4, 255, 255, 255), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+        val d = host.resources.displayMetrics.density
+        lensW = min(min(b.width(), b.height()) * 0.18f, max(6f * d, radius * 0.5f))
+        ring.reset()
+        rf.set(b); ring.addRoundRect(rf, radius, radius, android.graphics.Path.Direction.CW)
+        rf.inset(lensW, lensW)
+        val ir = max(0f, radius - lensW)
+        ring.addRoundRect(rf, ir, ir, android.graphics.Path.Direction.CW)
+
+        val a = (0x2A * sheen).toInt().coerceIn(0, 255)
+        sheenShader = LinearGradient(b.left.toFloat(), b.top.toFloat(), b.left + b.width() * 0.6f, b.top + min(b.height() * 0.7f, radius * 3f + 1f),
+            intArrayOf(Color.argb(a, 255, 255, 255), Color.argb(a / 5, 255, 255, 255), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+        val shadeH = min(b.height() * 0.4f, radius * 2f + 1f)
+        shadeShader = LinearGradient(0f, b.bottom - shadeH, 0f, b.bottom.toFloat(),
+            intArrayOf(Color.TRANSPARENT, 0x1F000000), null, Shader.TileMode.CLAMP)
         val sa = Color.alpha(stroke)
-        val bright = Color.argb(min(255, (sa * 2.6f).toInt() + 40), 255, 255, 255)
-        val mid = Color.argb(max(8, sa / 3), 255, 255, 255)
-        val low = Color.argb(min(255, (sa * 1.3f).toInt()), 255, 255, 255)
+        val bright = Color.argb(min(255, (sa * 2.2f).toInt() + 30), 255, 255, 255)
+        val mid = Color.argb(max(6, sa / 4), 255, 255, 255)
+        val low = Color.argb(min(255, (sa * 1.4f).toInt()), 255, 255, 255)
         rimShader = LinearGradient(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
-            intArrayOf(bright, mid, mid, low), floatArrayOf(0f, 0.35f, 0.7f, 1f), Shader.TileMode.CLAMP)
+            intArrayOf(bright, mid, mid, low), floatArrayOf(0f, 0.3f, 0.7f, 1f), Shader.TileMode.CLAMP)
     }
 
     override fun draw(canvas: Canvas) {
@@ -153,6 +171,7 @@ class GlassDrawable(
             if (shaderBmp !== bmp) {
                 shaderBmp = bmp
                 shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                lensShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             }
             host.getLocationOnScreen(loc)
             val dm = host.resources.displayMetrics
@@ -168,28 +187,33 @@ class GlassDrawable(
             p.color = Color.WHITE
             canvas.drawRoundRect(rf, radius, radius, p)
             p.shader = null
+            // lens edge: magnified backdrop inside the rim ring
+            lensM.set(shaderM)
+            lensM.postScale(1.12f, 1.12f, b.exactCenterX(), b.exactCenterY())
+            lensShader!!.setLocalMatrix(lensM)
+            lp.shader = lensShader
+            lp.alpha = 235
+            canvas.drawPath(ring, lp)
         }
-        p.color = if (bmp != null) tint else Color.argb(max(Color.alpha(tint), 0xE0), Color.red(tint), Color.green(tint), Color.blue(tint))
+        p.color = if (bmp != null) tint else Color.argb(max(Color.alpha(tint), 0xE6), Color.red(tint), Color.green(tint), Color.blue(tint))
         canvas.drawRoundRect(rf, radius, radius, p)
-        // specular sheen
+        if (bmp != null) {
+            // lens catches extra light
+            p.color = 0x12FFFFFF
+            canvas.drawPath(ring, p)
+        }
         if (sheen > 0f) {
             hp.shader = sheenShader
             canvas.drawRoundRect(rf, radius, radius, hp)
         }
+        shp.shader = shadeShader
+        canvas.drawRoundRect(rf, radius, radius, shp)
         if (stroke != 0) {
-            // refraction rim
             sp.shader = rimShader
             sp.strokeWidth = strokeW
             val h = strokeW / 2
             rf.set(b.left + h, b.top + h, b.right - h, b.bottom - h)
             canvas.drawRoundRect(rf, radius - h, radius - h, sp)
-            // inner rim
-            ip.color = Color.argb(max(6, Color.alpha(stroke) / 3), 255, 255, 255)
-            ip.strokeWidth = strokeW
-            val i = strokeW * 2.2f
-            rf.set(b.left + i, b.top + i, b.right - i, b.bottom - i)
-            val ir = max(0f, radius - i)
-            canvas.drawRoundRect(rf, ir, ir, ip)
         }
     }
 

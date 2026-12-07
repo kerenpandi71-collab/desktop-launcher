@@ -7,6 +7,7 @@ import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
@@ -42,6 +43,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import android.speech.RecognizerIntent
@@ -68,6 +70,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -77,7 +81,10 @@ import androidx.dynamicanimation.animation.SpringForce
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.recyclerview.widget.GridLayoutManager
+import androidx.core.view.WindowInsetsControllerCompat
+import android.view.WindowManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.text.SimpleDateFormat
@@ -142,8 +149,6 @@ class MainActivity : Activity() {
 
     private lateinit var scrim: View
     private lateinit var drawer: FrameLayout
-    private lateinit var drawerGrid: RecyclerView
-    private lateinit var drawerAdapter: DrawerAdapter
     private lateinit var search: EditText
 
     private lateinit var notifPanel: LinearLayout
@@ -174,6 +179,7 @@ class MainActivity : Activity() {
     private lateinit var mediaArtist: TextView
     private lateinit var mediaPlay: ImageView
 
+    private var panelBottomPx = 0
     private var navBottom = 0
     private var statusTop = 0
     private var insetL = 0
@@ -196,9 +202,11 @@ class MainActivity : Activity() {
     }
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list -> pickController(list ?: emptyList()) }
 
+    /** only ticks while music is playing and the launcher is visible: updates the media progress */
     private val ticker = object : Runnable {
         override fun run() {
-            if (resumed) main.postDelayed(this, 1000)
+            updateMediaProgress()
+            if (resumed && controller?.playbackState?.state == PlaybackState.STATE_PLAYING) main.postDelayed(this, 1000)
         }
     }
 
@@ -213,8 +221,14 @@ class MainActivity : Activity() {
         host = AppWidgetHost(applicationContext, 0x5DE)
         msm = getSystemService(MediaSessionManager::class.java)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         root = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
         setContentView(root)
+        applySystemBars()
+        Sh.init()
+        Sh.onChanged = { onShizukuChanged() }
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -223,18 +237,38 @@ class MainActivity : Activity() {
             insetL = bars.left
             insetR = bars.right
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            if (ime != imeBottom) { imeBottom = ime; if (built) layoutDrawer() }
+            if (ime != imeBottom) {
+                imeBottom = ime
+                if (built) {
+                    layoutDrawer()
+                    notifPanel.translationY = if (notifPanel.visibility == View.VISIBLE) -max(0, ime - panelBottomPx + dq(8)).toFloat() else 0f
+                }
+            }
             scheduleBuild()
             insets
         }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleBuild() }
         setupTorch()
         registerReceivers()
-        NotifService.listener = { refreshNotifications(); if (!mediaListening) setupMedia() }
+        NotifService.listener = { refreshNotifications(); if (!mediaListening || controller == null) setupMedia() }
+        NotifService.onPosted = { showHeadsUp(it) }
         loadApps()
         loadBlur()
         maybeAskStorage()
-        handleExtra(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applySystemBars()
+    }
+
+    /** hide the status bar (swipe from the top shows it temporarily) */
+    private fun applySystemBars() {
+        val c = WindowCompat.getInsetsController(window, window.decorView)
+        if (prefs.hideStatusBar) {
+            c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            c.hide(WindowInsetsCompat.Type.statusBars())
+        } else c.show(WindowInsetsCompat.Type.statusBars())
     }
 
     override fun onStart() {
@@ -253,8 +287,10 @@ class MainActivity : Activity() {
         main.removeCallbacks(ticker)
         main.post(ticker)
         updateClock()
+        applySystemBars()
         refreshNotifications()
         setupMedia()
+        if (Sh.granted() && !getSharedPreferences("desktop", MODE_PRIVATE).getBoolean("sh_auto", false)) shizukuAutoGrant(false)
         if (WallBlur.bitmap == null && Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) loadBlur()
     }
 
@@ -271,14 +307,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         closeAll()
-        handleExtra(intent)
-    }
-
-    private var pendingDrawer = false
-    private fun handleExtra(i: Intent?) {
-        if (i == null || !i.getBooleanExtra(NavService.EXTRA_DRAWER, false)) return
-        i.removeExtra(NavService.EXTRA_DRAWER)
-        if (built) root.postDelayed({ openDrawer(false) }, 120) else pendingDrawer = true
+        exitEditMode()
     }
 
     @Deprecated("Deprecated in Java")
@@ -288,6 +317,9 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         NotifService.listener = null
+        NotifService.onPosted = null
+        Sh.onChanged = null
+        Sh.release()
         runCatching { msm?.removeOnActiveSessionsChangedListener(sessionsListener) }
         runCatching { controller?.unregisterCallback(mediaCb) }
         runCatching { unregisterReceiver(timeReceiver) }
@@ -418,6 +450,8 @@ class MainActivity : Activity() {
         k = d * 0.75f * prefs.uiScale
         val drawerOpen = built && drawer.visibility == View.VISIBLE
         root.removeAllViews()
+        mediaViews.clear()
+        huView = null
         buildUi(w, h)
         built = true
         renderHome()
@@ -428,7 +462,6 @@ class MainActivity : Activity() {
         updateMedia()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
         if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
-        if (pendingDrawer) { pendingDrawer = false; root.postDelayed({ openDrawer(false) }, 150) }
     }
 
     private fun buildUi(w: Int, h: Int) {
@@ -470,10 +503,13 @@ class MainActivity : Activity() {
         buildNotifPanel()
         buildQs()
         buildCalendarPanel()
-        glass(notifPanel, 0xC8172230.toInt(), dq(24))
-        glass(qsPanel, 0xD9141C28.toInt(), dq(24))
-        glass(calPanel, 0xD9141C28.toInt(), dq(24))
+        buildMediaPanel()
+        glass(notifPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
+        glass(qsPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
+        glass(calPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
+        glass(mediaPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
         val panelBottom = h - barTop + u(14)
+        panelBottomPx = panelBottom
         (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(370), usableW - dq(16)); it.height = max(dq(220), min(dq(540), barTop - statusTop - u(24)))
             it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
@@ -483,6 +519,9 @@ class MainActivity : Activity() {
         }
         (calPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(320), usableW - dq(16)); it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
+        }
+        (mediaPanel.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = min(dq(340), usableW - dq(16)); it.bottomMargin = panelBottom; it.leftMargin = left + u(30)
         }
         buildTaskbar(usableW, barH, barBottom)
         buildHandle()
@@ -519,7 +558,8 @@ class MainActivity : Activity() {
                     items += "Buka" to { launch(a, icon, false) }
                     items += "Buka di jendela" to { launch(a, icon, true) }
                 }
-                items += "Hapus dari desktop" to { prefs.desktop = prefs.desktop - key; renderHome() }
+                items += "Hapus dari desktop" to { prefs.setDesktop(landscape, prefs.desktop(landscape) - key); renderHome() }
+                items += "Atur posisi (mode edit)" to { enterEditMode() }
                 if (a != null) items += "Info aplikasi" to {
                     openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
                 }
@@ -547,7 +587,7 @@ class MainActivity : Activity() {
             } else pending += v to HomeGrid.LP(p?.get(0) ?: 0, p?.get(1) ?: 0, sx, sy, id)
         }
         // widgets first (bigger), then icons
-        prefs.widgets.mapNotNull { it.toIntOrNull() }.forEach { wid ->
+        prefs.widgets(landscape).mapNotNull { it.toIntOrNull() }.forEach { wid ->
             val info = awm.getAppWidgetInfo(wid) ?: return@forEach
             val hv = runCatching { host.createView(applicationContext, wid, info) }.getOrNull() ?: return@forEach
             val box = WidgetBox(this, homeGrid) { removeWidget(wid) }
@@ -556,7 +596,7 @@ class MainActivity : Activity() {
             val sy = kotlin.math.ceil((info.minHeight + dq(8)).toFloat() / homeGrid.cellH).toInt().coerceIn(1, homeGrid.rows)
             place(box, "w:$wid", max(min(2, homeGrid.cols), sx), sy)
         }
-        prefs.desktop.filter { it.startsWith("sys:") || appMap.containsKey(it) }.forEach { key ->
+        prefs.desktop(landscape).filter { it.startsWith("sys:") || appMap.containsKey(it) }.forEach { key ->
             iconCell(key)?.let { place(it, "a:$key", 1, 1) }
         }
         pending.forEach { (v, lp) ->
@@ -593,16 +633,17 @@ class MainActivity : Activity() {
     }
 
     private fun removeWidget(wid: Int) {
-        host.deleteAppWidgetId(wid)
-        prefs.widgets = prefs.widgets - wid.toString()
-        for (land in listOf(true, false)) { val m = prefs.positions(land); m.remove("w:$wid"); prefs.savePositions(land, m) }
+        // only remove from the current orientation; free the id when no orientation uses it anymore
+        prefs.setWidgets(landscape, prefs.widgets(landscape) - wid.toString())
+        val m = prefs.positions(landscape); m.remove("w:$wid"); prefs.savePositions(landscape, m)
+        if (wid.toString() !in prefs.widgets(!landscape)) host.deleteAppWidgetId(wid)
         renderHome()
     }
 
     private fun setupHomeGestures(v: View) {
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); return true }
+            override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); exitEditMode(); return true }
             override fun onLongPress(e: MotionEvent) { homeMenu(e.x.toInt(), e.y.toInt()) }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
                 if (abs(velocityY) > abs(velocityX)) {
@@ -615,126 +656,124 @@ class MainActivity : Activity() {
         v.setOnTouchListener { _, e -> gd.onTouchEvent(e) }
     }
 
-    // ---------- app drawer (reference design) ----------
+    // ---------- app drawer: horizontal pages (swipe left / right, no vertical scroll) ----------
 
-    sealed class Row {
-        data class Header(val title: String, val first: Boolean) : Row()
-        data class Sys(val app: SysApp) : Row()
-        object Divider : Row()
-        data class App(val app: AppInfo) : Row()
-    }
+    private var drawerItems: List<Any> = emptyList()   // SysApp or AppInfo
+    private var pageCols = 4
+    private var pageRows = 4
+    private val perPage get() = pageCols * pageRows
+    private var curPage = 0
+    private lateinit var pager: RecyclerView
+    private lateinit var pageAdapter: PageAdapter
+    private lateinit var dots: LinearLayout
 
-    private inner class DrawerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        var rows: List<Row> = emptyList()
-            set(v) { field = v; notifyDataSetChanged() }
-
-        override fun getItemViewType(position: Int) = when (rows[position]) {
-            is Row.Header -> 0
-            is Row.Sys -> 1
-            Row.Divider -> 2
-            is Row.App -> 3
-        }
+    private inner class PageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount() = max(1, (drawerItems.size + perPage - 1) / perPage)
+        override fun getItemViewType(position: Int) = pageCols * 100 + pageRows
 
         private fun cell(iconSize: Int): LinearLayout = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x1FFFFFFF)
-            val iv = ImageView(this@MainActivity).apply {
-                tag = "i"; elevation = u(4).toFloat()
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        val r = if (prefs.iconShape == 1) view.width / 2f else view.width * 0.24f
-                        outline.setRoundRect(0, 0, view.width, view.height, r)
-                    }
-                }
-            }
+            val iv = ImageView(this@MainActivity).apply { tag = "i" }
             addView(iv, lp(iconSize, iconSize))
             pressScale(this, 0.86f, iv)
             addView(dtext(15, 0xFFF4F6F9.toInt()).apply {
                 tag = "l"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
                 setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
-            }, lp(MATCH, WRAP).apply { topMargin = u(12) })
+            }, lp(MATCH, WRAP).apply { topMargin = u(10) })
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            val v: View = when (viewType) {
-                0 -> dtext(14, 0xFFD3DBE4.toInt(), 2).apply { letterSpacing = 0.08f }
-                1 -> cell(u(65)).apply { setPadding(u(6), u(14), u(6), u(24)) }
-                2 -> FrameLayout(this@MainActivity).apply {
-                    setPadding(u(21), u(30), u(21), 0)
-                    addView(View(this@MainActivity).apply { setBackgroundColor(0x2EFFFFFF) }, flp(MATCH, max(1, u(1.5f))))
-                }
-                else -> cell(u(65)).apply { setPadding(u(6), u(22), u(6), u(36)) }
+            val page = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(u(12), u(18), u(12), 0)
             }
-            v.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-            return object : RecyclerView.ViewHolder(v) {}
+            val isz = u(if (landscape) 62 else 66)
+            for (r in 0 until pageRows) {
+                val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                for (c in 0 until pageCols) row.addView(cell(isz).apply { setPadding(u(4), u(6), u(4), u(6)) }, lp(0, MATCH, 1f))
+                page.addView(row, lp(MATCH, 0, 1f))
+            }
+            page.layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
+            return object : RecyclerView.ViewHolder(page) {}
         }
 
         override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
-            when (val r = rows[position]) {
-                is Row.Header -> (h.itemView as TextView).apply {
-                    text = r.title
-                    setPadding(u(21), u(if (r.first) 26 else 26), u(21), u(if (r.first) 20 else 2))
-                }
-                is Row.Sys -> {
-                    val sa = r.app
-                    val c = h.itemView as LinearLayout
-                    c.findViewWithTag<ImageView>("i").setImageResource(sa.res)
-                    c.findViewWithTag<TextView>("l").text = sa.label
-                    c.setOnClickListener { runSys(sa) }
-                    c.setOnLongClickListener {
-                        popup(c, listOf(
-                            "Buka" to { runSys(sa) },
-                            (if (sa.key in prefs.desktop) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(sa.key) },
-                        )); true
+            val page = h.itemView as LinearLayout
+            var i = 0
+            for (r in 0 until page.childCount) {
+                val row = page.getChildAt(r) as LinearLayout
+                for (c in 0 until row.childCount) {
+                    val cell = row.getChildAt(c) as LinearLayout
+                    val item = drawerItems.getOrNull(position * perPage + i)
+                    i++
+                    cell.animate().cancel(); cell.alpha = 1f; cell.translationY = 0f; cell.scaleX = 1f; cell.scaleY = 1f
+                    if (item == null) { cell.visibility = View.INVISIBLE; cell.setOnClickListener(null); cell.setOnLongClickListener(null); continue }
+                    cell.visibility = View.VISIBLE
+                    val iv = cell.findViewWithTag<ImageView>("i")
+                    val tv = cell.findViewWithTag<TextView>("l")
+                    when (item) {
+                        is SysApp -> {
+                            iv.setImageResource(item.res); tv.text = item.label; cell.contentDescription = item.label
+                            cell.setOnClickListener { runSys(item) }
+                            cell.setOnLongClickListener {
+                                popup(cell, listOf(
+                                    "Buka" to { runSys(item) },
+                                    (if (item.key in prefs.desktop(landscape)) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(item.key) },
+                                )); true
+                            }
+                        }
+                        is AppInfo -> {
+                            iv.setImageBitmap(item.icon); tv.text = item.label; cell.contentDescription = item.label
+                            cell.setOnClickListener { launch(item, iv, false) }
+                            cell.setOnLongClickListener { appMenu(item, cell); true }
+                        }
                     }
-                }
-                Row.Divider -> {}
-                is Row.App -> {
-                    val a = r.app
-                    val c = h.itemView as LinearLayout
-                    c.findViewWithTag<ImageView>("i").setImageBitmap(a.icon)
-                    c.findViewWithTag<TextView>("l").text = a.label
-                    c.contentDescription = a.label
-                    c.setOnClickListener { launch(a, c.findViewWithTag("i"), false) }
-                    c.setOnLongClickListener { appMenu(a, c); true }
                 }
             }
         }
-
-        override fun getItemCount() = rows.size
     }
 
     private fun buildDrawer(w: Int, h: Int, pill2Top: Int, barTop: Int) {
-        val usableW = w - insetL - insetR
         drawer = FrameLayout(this).apply {
             visibility = View.GONE
             isClickable = true
             elevation = u(12).toFloat()
             clipChildren = true
         }
-        glass(drawer, 0x8C24405A.toInt(), u(28), 0x2EFFFFFF)
-        roundClip(drawer, u(28).toFloat())
+        glass(drawer, 0x6B18212C, u(32), 0x33FFFFFF)
+        roundClip(drawer, u(32).toFloat())
 
-        drawerAdapter = DrawerAdapter()
-        drawerGrid = RecyclerView(this).apply {
-            adapter = drawerAdapter
+        pageAdapter = PageAdapter()
+        pager = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity, LinearLayoutManager.HORIZONTAL, false)
+            adapter = pageAdapter
             overScrollMode = View.OVER_SCROLL_NEVER
-            clipToPadding = false
-            isVerticalScrollBarEnabled = false
-            setPadding(u(15), 0, u(15), u(120))
-            setHasFixedSize(true)
-            setItemViewCacheSize(24)
+            isHorizontalScrollBarEnabled = false
             itemAnimator = null
+            setItemViewCacheSize(3)
         }
-        drawer.addView(drawerGrid, flp(MATCH, MATCH))
+        PagerSnapHelper().attachToRecyclerView(pager)
+        pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                if (state != RecyclerView.SCROLL_STATE_IDLE) return
+                val lm = rv.layoutManager as LinearLayoutManager
+                val p = lm.findFirstCompletelyVisibleItemPosition().takeIf { it >= 0 } ?: lm.findFirstVisibleItemPosition()
+                if (p >= 0 && p != curPage) { curPage = p; updateDots() }
+            }
+        })
+        drawer.addView(pager, flp(MATCH, MATCH))
+
+        dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        drawer.addView(dots, flp(MATCH, u(20), Gravity.BOTTOM).apply { bottomMargin = u(112) })
 
         // floating search pill
         val sp = FrameLayout(this).apply { elevation = u(8).toFloat() }
-        glass(sp, 0xC21E2C3A.toInt(), u(32), 0x33FFFFFF)
+        glass(sp, 0x8A1E2833.toInt(), u(32), 0x33FFFFFF)
         sp.addView(iconView(R.drawable.ic_search, 0xFFE6EBF0.toInt()), flp(u(24), u(24), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = u(26) })
         search = EditText(this).apply {
-            hint = "Search apps"
+            hint = "Cari aplikasi"
             setHintTextColor(0xFFC9D1DA.toInt())
             setTextColor(Color.WHITE)
             px(18)
@@ -744,7 +783,7 @@ class MainActivity : Activity() {
             setPadding(u(66), 0, u(70), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ ->
-                drawerAdapter.rows.firstNotNullOfOrNull { (it as? Row.App)?.app }?.let { launch(it, null, false) }
+                drawerItems.firstNotNullOfOrNull { it as? AppInfo }?.let { launch(it, null, false) }
                 true
             }
             addTextChangedListener(object : TextWatcher {
@@ -759,7 +798,7 @@ class MainActivity : Activity() {
         sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
 
         root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-        drawer.addView(sp, flp(100, u(64), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(35) })
+        drawer.addView(sp, flp(100, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(32) })
         drawerTop = if (h - statusTop < u(900)) statusTop + u(18) else pill2Top
         drawerBarTop = barTop
         layoutDrawer()
@@ -775,34 +814,51 @@ class MainActivity : Activity() {
         val bottomMargin = max(h - drawerBarTop + u(23), imeBottom + u(12))
         val dh = max(u(260), h - drawerTop - bottomMargin)
         (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomMargin; drawer.layoutParams = it }
-        val sp = drawer.getChildAt(1)
+        val sp = drawer.getChildAt(2)
         (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); sp.layoutParams = it }
-        val cols = max(3, min(10, (dw - u(30)) / u(136)))
-        val glm = GridLayoutManager(this, cols)
-        glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-            override fun getSpanSize(position: Int) = when (drawerAdapter.rows.getOrNull(position)) { is Row.App, is Row.Sys -> 1; else -> cols }
+        // pager stops above the dots + search pill
+        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
+        val gridH = dh - u(136) - u(18)
+        val cols = (if (landscape) (dw - u(24)) / u(136) else (dw - u(24)) / u(150)).coerceIn(if (landscape) 4 else 3, if (landscape) 8 else 5)
+        val rows = (gridH / u(if (landscape) 150 else 168)).coerceIn(2, 6)
+        if (cols != pageCols || rows != pageRows) {
+            pageCols = cols; pageRows = rows
+            pager.recycledViewPool.clear()
+            pageAdapter.notifyDataSetChanged()
+            curPage = 0; pager.scrollToPosition(0); updateDots()
         }
-        drawerGrid.layoutManager = glm
+    }
+
+    private fun updateDots() {
+        if (!::dots.isInitialized) return
+        val n = pageAdapter.itemCount
+        curPage = curPage.coerceIn(0, n - 1)
+        if (dots.childCount != n) {
+            dots.removeAllViews()
+            for (i in 0 until n) dots.addView(View(this), lp(u(8), u(8)).apply { leftMargin = u(5); rightMargin = u(5) })
+        }
+        for (i in 0 until n) {
+            val d = dots.getChildAt(i)
+            val on = i == curPage
+            d.background = rounded(if (on) 0xF2FFFFFF.toInt() else 0x59FFFFFF, 6)
+            (d.layoutParams as LinearLayout.LayoutParams).width = u(if (on) 22 else 8)
+            d.requestLayout()
+            d.setOnClickListener { pager.smoothScrollToPosition(i); curPage = i; updateDots() }
+        }
+        dots.visibility = if (n > 1) View.VISIBLE else View.INVISIBLE
     }
 
     private fun filterDrawer() {
         if (!built) return
         val q = search.text.toString().trim().lowercase()
         val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
-        val rows = mutableListOf<Row>()
-        if (q.isEmpty()) {
-            rows += Row.Header("SYSTEM APPS", true)
-            sysApps.forEach { rows += Row.Sys(it) }
-            rows += Row.Divider
-            rows += Row.Header("USER APPS", false)
-            sorted.forEach { rows += Row.App(it) }
-        } else {
-            val s = sysApps.filter { it.label.lowercase().contains(q) }
-            if (s.isNotEmpty()) { rows += Row.Header("SYSTEM APPS", true); s.forEach { rows += Row.Sys(it) } }
-            rows += Row.Header("USER APPS", s.isEmpty())
-            sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }.forEach { rows += Row.App(it) }
-        }
-        drawerAdapter.rows = rows
+        drawerItems = if (q.isEmpty()) sysApps + sorted
+        else sysApps.filter { it.label.lowercase().contains(q) } +
+            sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+        pageAdapter.notifyDataSetChanged()
+        curPage = 0
+        pager.scrollToPosition(0)
+        updateDots()
     }
 
     private fun drawerMenu(anchor: View) {
@@ -813,7 +869,7 @@ class MainActivity : Activity() {
             "Efek kaca (blur wallpaper)" to { enableGlass() },
             "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
-            "Taskbar overlay di atas aplikasi" to { closeAll(); setupOverlay() },
+            "Shizuku" to { closeAll(); shizukuDialog() },
             "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
         ))
     }
@@ -841,7 +897,8 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this, dialogTheme())
             .setTitle("Bantuan Desktop Launcher")
             .setMessage(
-                "• Tombol grid di tengah taskbar membuka daftar aplikasi.\n" +
+                "• Tombol grid di tengah taskbar membuka daftar aplikasi (geser kiri/kanan untuk pindah halaman).\n" +
+                "• Ikon & widget desktop disimpan terpisah untuk portrait dan landscape. Tahan lalu seret untuk memindah, atau tahan area kosong → Atur posisi.\n" +
                 "• Tahan ikon: buka di jendela, tambah ke desktop, info, hapus.\n" +
                 "• Tombol ≡ ○ ‹ = Recent, Home, Kembali (aktifkan aksesibilitas Desktop Launcher).\n" +
                 "• Ikon notifikasi, baterai, gear dan jam membuka panel notifikasi / kontrol.\n" +
@@ -892,8 +949,9 @@ class MainActivity : Activity() {
     }
 
     private fun commitWidget(id: Int) {
-        prefs.widgets = prefs.widgets + id.toString()
+        prefs.setWidgets(landscape, prefs.widgets(landscape) + id.toString())
         renderWidgets()
+        toast(if (landscape) "Widget ditambahkan ke desktop landscape" else "Widget ditambahkan ke desktop portrait")
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -909,7 +967,7 @@ class MainActivity : Activity() {
 
     private fun chip(): FrameLayout = FrameLayout(this).apply {
         clipChildren = false
-        glass(this, 0x9E26323E.toInt(), u(10), 0x1FFFFFFF)
+        glass(this, 0x7A1C2530, u(16), 0x2EFFFFFF)
     }
 
     private fun buildTaskbar(usableW: Int, barH: Int, barBottom: Int) {
@@ -960,7 +1018,13 @@ class MainActivity : Activity() {
         mrow.addView(mediaPlay, lp(u(32), u(32)).apply { leftMargin = u(2) })
         mrow.addView(ctl(R.drawable.ic_next) { controller?.transportControls?.skipToNext() }, lp(u(32), u(32)).apply { leftMargin = u(2) })
         media.addView(mrow, flp(MATCH, MATCH))
-        tap(media, u(10)) { openMediaApp() }
+        // thin progress line at the bottom of the chip
+        val track = FrameLayout(this).apply { clipChildren = true }
+        val line = View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 2) }
+        track.addView(line, flp(0, MATCH))
+        media.addView(track, flp(MATCH, max(2, u(3)), Gravity.BOTTOM).apply { leftMargin = u(14); rightMargin = u(14); bottomMargin = u(4) })
+        mediaViews += MediaViews(mediaArt, mediaTitle, mediaArtist, mediaPlay, null, null, null, line)
+        tap(media, u(10)) { toggleMediaPanel() }
 
         // center: apps button
         val apps = chip().apply {
@@ -1105,12 +1169,16 @@ class MainActivity : Activity() {
     }
 
     private fun navAction(action: Int) {
+        if (action == AccessibilityService.GLOBAL_ACTION_HOME) { closeAll(); exitEditMode(); if (!Sh.granted()) NavService.act(action); return }
+        if (prefs.useShizuku && Sh.granted()) {
+            Sh.key(if (action == AccessibilityService.GLOBAL_ACTION_BACK) 4 else 187); return
+        }
         if (NavService.act(action)) return
-        if (action == AccessibilityService.GLOBAL_ACTION_HOME) { closeAll(); return }
         AlertDialog.Builder(this, dialogTheme())
             .setTitle("Aktifkan tombol navigasi")
-            .setMessage("Tombol Recent / Home / Kembali di taskbar butuh layanan aksesibilitas \"Desktop Launcher\". Layanan ini hanya menekan tombol navigasi, tidak membaca isi layar.")
+            .setMessage("Tombol Recent / Kembali di taskbar butuh Shizuku atau layanan aksesibilitas \"Desktop Launcher\". Aksesibilitas hanya menekan tombol navigasi, tidak membaca isi layar.")
             .setPositiveButton("Buka Aksesibilitas") { _, _ -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+            .setNeutralButton("Shizuku") { _, _ -> shizukuDialog() }
             .setNegativeButton("Nanti", null)
             .show()
     }
@@ -1146,25 +1214,38 @@ class MainActivity : Activity() {
 
     // ---------- media ----------
 
+    /** one set of player views (taskbar chip, media popup, card inside notifications) */
+    private class MediaViews(val art: ImageView, val title: TextView, val artist: TextView, val play: ImageView,
+                             val seek: SeekBar?, val pos: TextView?, val dur: TextView?, val line: View?)
+    private val mediaViews = ArrayList<MediaViews>()
+    private lateinit var mediaPanel: LinearLayout
+    private var seeking = false
+
     private fun setupMedia() {
         if (!NotifService.enabled(this)) { updateMedia(); return }
         val cn = ComponentName(this, NotifService::class.java)
-        runCatching {
+        val ok = runCatching {
             if (!mediaListening) {
                 msm?.addOnActiveSessionsChangedListener(sessionsListener, cn, main)
                 mediaListening = true
             }
             pickController(msm?.getActiveSessions(cn) ?: emptyList())
-        }
+        }.isSuccess
+        if (!ok) pickController(emptyList())
     }
 
     private fun refreshSessions() {
         runCatching { pickController(msm?.getActiveSessions(ComponentName(this, NotifService::class.java)) ?: emptyList()) }
-            .onFailure { updateMedia() }
+            .onFailure { pickController(emptyList()) }
     }
 
     private fun pickController(list: List<MediaController>) {
-        val best = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+        // fallback for ROMs (MIUI/HyperOS) where getActiveSessions is empty: use MediaStyle notification tokens
+        val all = list.ifEmpty { NotifService.mediaTokens().mapNotNull { t -> runCatching { MediaController(this, t) }.getOrNull() } }
+        val usable = all.filter { it.metadata != null }
+        val best = usable.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: usable.firstOrNull { it.sessionToken == controller?.sessionToken }
+            ?: usable.firstOrNull() ?: all.firstOrNull()
         if (best?.sessionToken != controller?.sessionToken) {
             runCatching { controller?.unregisterCallback(mediaCb) }
             controller = best
@@ -1173,56 +1254,175 @@ class MainActivity : Activity() {
         updateMedia()
     }
 
+    private fun fmt(ms: Long): String {
+        val t = (ms / 1000).coerceAtLeast(0)
+        return if (t >= 3600) String.format(Locale.US, "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) else String.format(Locale.US, "%d:%02d", t / 60, t % 60)
+    }
+
+    private fun currentPosition(c: MediaController): Long {
+        val st = c.playbackState ?: return 0
+        var p = st.position
+        if (st.state == PlaybackState.STATE_PLAYING && st.lastPositionUpdateTime > 0)
+            p += ((SystemClock.elapsedRealtime() - st.lastPositionUpdateTime) * st.playbackSpeed).toLong()
+        return p.coerceAtLeast(0)
+    }
+
+    private fun updateMediaProgress() {
+        if (!built) return
+        val c = controller
+        val dur = c?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        val pos = if (c != null) currentPosition(c).coerceAtMost(if (dur > 0) dur else Long.MAX_VALUE) else 0L
+        mediaViews.forEach { v ->
+            v.line?.let { line ->
+                val parentW = (line.parent as? View)?.width ?: 0
+                line.layoutParams.width = if (dur > 0 && parentW > 0) (parentW * pos / dur).toInt().coerceAtLeast(1) else 0
+                line.requestLayout()
+            }
+            if (!seeking) v.seek?.let { it.max = 1000; it.progress = if (dur > 0) (pos * 1000 / dur).toInt() else 0; it.isEnabled = dur > 0 }
+            v.pos?.text = fmt(pos)
+            v.dur?.text = if (dur > 0) fmt(dur) else "--:--"
+        }
+    }
+
     private fun updateMedia() {
         if (!built) return
         val c = controller
         val md = c?.metadata
-        if (c == null || md == null) {
-            mediaTitle.text = "Tidak ada media"
-            mediaArtist.text = if (NotifService.enabled(this)) "Putar musik untuk kontrol" else "Ketuk untuk izinkan"
-            mediaArt.setImageResource(R.drawable.ic_music)
-            mediaArt.imageTintList = ColorStateList.valueOf(0xFFDDE3EA.toInt())
-            mediaArt.scaleType = ImageView.ScaleType.CENTER_INSIDE
-            mediaArt.setPadding(u(8), u(8), u(8), u(8))
-            mediaPlay.setImageResource(R.drawable.ic_play)
-            return
+        val playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+        mediaViews.forEach { v ->
+            if (c == null || md == null) {
+                v.title.text = "Tidak ada media"
+                v.artist.text = if (NotifService.enabled(this)) "Putar musik untuk kontrol" else "Ketuk untuk izinkan akses"
+                v.art.setImageResource(R.drawable.ic_music)
+                v.art.imageTintList = ColorStateList.valueOf(0xFFDDE3EA.toInt())
+                v.art.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                val pad = v.art.layoutParams?.width?.let { it / 4 } ?: u(8)
+                v.art.setPadding(pad, pad, pad, pad)
+                v.play.setImageResource(R.drawable.ic_play)
+            } else {
+                v.title.text = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Tanpa judul"
+                v.artist.text = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                    ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) ?: appLabel(c.packageName)
+                val art: Bitmap? = md.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                v.art.imageTintList = null
+                v.art.setPadding(0, 0, 0, 0)
+                v.art.scaleType = ImageView.ScaleType.CENTER_CROP
+                if (art != null) v.art.setImageBitmap(art)
+                else apps.firstOrNull { it.pkg == c.packageName }?.let { v.art.setImageBitmap(it.icon) } ?: v.art.setImageResource(R.drawable.ic_music)
+                v.play.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            }
         }
-        mediaTitle.text = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Unknown"
-        mediaArtist.text = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: "Unknown Artist"
-        val art: Bitmap? = md.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        if (art != null) {
-            mediaArt.imageTintList = null
-            mediaArt.setPadding(0, 0, 0, 0)
-            mediaArt.scaleType = ImageView.ScaleType.CENTER_CROP
-            mediaArt.setImageBitmap(art)
-        } else {
-            val a = apps.firstOrNull { it.pkg == c.packageName }
-            mediaArt.imageTintList = null
-            mediaArt.setPadding(0, 0, 0, 0)
-            mediaArt.scaleType = ImageView.ScaleType.CENTER_CROP
-            if (a != null) mediaArt.setImageBitmap(a.icon) else mediaArt.setImageResource(R.drawable.ic_music)
-        }
-        val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
-        mediaPlay.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        updateMediaProgress()
+        main.removeCallbacks(ticker)
+        if (playing && resumed) main.postDelayed(ticker, 1000)
     }
+
+    private fun appLabel(pkg: String): String = apps.firstOrNull { it.pkg == pkg }?.label ?: runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
 
     private fun togglePlay() {
         val c = controller ?: run { openMediaApp(); return }
-        if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+        val st = c.playbackState?.state
+        if (st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING) c.transportControls.pause() else c.transportControls.play()
+        main.postDelayed({ updateMedia() }, 250)
     }
 
     private fun openMediaApp() {
         if (!NotifService.enabled(this)) {
-            toast("Izinkan akses notifikasi untuk media player di taskbar")
+            toast("Izinkan akses notifikasi untuk media player")
             openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); return
         }
         val c = controller
         if (c != null) {
+            closeAll()
             val pi = c.sessionActivity
-            if (pi != null && runCatching { pi.send() }.isSuccess) return
+            if (pi != null && sendPI(pi)) return
             packageManager.getLaunchIntentForPackage(c.packageName)?.let { openIntent(it); return }
         }
         openIntent(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC))
+    }
+
+    private fun mediaButton(res: Int, size: Int, filled: Boolean, action: () -> Unit) = FrameLayout(this).apply {
+        if (filled) background = oval(0xF2FFFFFF.toInt())
+        val iv = iconView(res, if (filled) 0xFF111827.toInt() else Color.WHITE)
+        addView(iv, flp(size * 45 / 100, size * 45 / 100, Gravity.CENTER))
+        foreground = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, oval(Color.WHITE))
+        isClickable = true
+        setOnClickListener { action() }
+        pressScale(this, 0.88f)
+        tag = iv
+    }
+
+    /** big player card (popup from the taskbar chip, and on top of the notification list) */
+    private fun mediaCard(big: Boolean): LinearLayout {
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val artSize = dq(if (big) 84 else 56)
+        val art = ImageView(this).apply { background = rounded(0x33FFFFFF, 14) }
+        roundClip(art, dq(14).toFloat())
+        art.layoutParams = lp(artSize, artSize)
+        top.addView(art)
+        tap(art, dq(14)) { openMediaApp() }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val title = text(if (big) 17f else 15f, Color.WHITE, 2).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val artist = text(13f, 0xCCE5E9F0.toInt(), 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        col.addView(title); col.addView(artist, lp(MATCH, WRAP).apply { topMargin = dq(4) })
+        top.addView(col, lp(0, WRAP, 1f).apply { leftMargin = dq(14) })
+        card.addView(top)
+        val seek = SeekBar(this).apply {
+            max = 1000
+            progressTintList = ColorStateList.valueOf(Color.WHITE)
+            progressBackgroundTintList = ColorStateList.valueOf(0x55FFFFFF)
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            splitTrack = false
+            setPadding(dq(6), 0, dq(6), 0)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    seeking = false
+                    val c = controller ?: return
+                    val dur = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                    if (dur > 0) c.transportControls.seekTo(dur * (sb?.progress ?: 0) / 1000)
+                    main.postDelayed({ updateMediaProgress() }, 300)
+                }
+            })
+        }
+        card.addView(seek, lp(MATCH, dq(28)).apply { topMargin = dq(12) })
+        val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dq(4), 0, dq(4), 0) }
+        val pos = text(11.5f, 0xB3E5E9F0.toInt(), 1); val dur = text(11.5f, 0xB3E5E9F0.toInt(), 1)
+        times.addView(pos, lp(0, WRAP, 1f)); times.addView(dur)
+        card.addView(times)
+        val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val bs = dq(if (big) 54 else 46)
+        ctl.addView(mediaButton(R.drawable.ic_prev, dq(44), false) { controller?.transportControls?.skipToPrevious() }, lp(dq(44), dq(44)))
+        val play = mediaButton(R.drawable.ic_play, bs, true) { togglePlay() }
+        ctl.addView(play, lp(bs, bs).apply { leftMargin = dq(22); rightMargin = dq(22) })
+        ctl.addView(mediaButton(R.drawable.ic_next, dq(44), false) { controller?.transportControls?.skipToNext() }, lp(dq(44), dq(44)))
+        card.addView(ctl, lp(MATCH, WRAP).apply { topMargin = dq(6) })
+        mediaViews += MediaViews(art, title, artist, play.tag as ImageView, seek, pos, dur, null)
+        return card
+    }
+
+    private fun buildMediaPanel() {
+        mediaPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            elevation = dq(12).toFloat()
+            setPadding(dq(18), dq(18), dq(18), dq(14))
+            visibility = View.GONE
+            isClickable = true
+        }
+        mediaPanel.addView(mediaCard(true))
+        root.addView(mediaPanel, FrameLayout.LayoutParams(dq(340), WRAP, Gravity.BOTTOM or Gravity.START))
+    }
+
+    private fun toggleMediaPanel() {
+        if (!NotifService.enabled(this)) { openMediaApp(); return }
+        if (mediaPanel.visibility == View.VISIBLE) { closeAll(); return }
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
+        refreshSessions()
+        showPanel(mediaPanel)
     }
 
     // ---------- glass / wallpaper ----------
@@ -1293,99 +1493,216 @@ class MainActivity : Activity() {
         root.addView(notifPanel, FrameLayout.LayoutParams(dq(380), dq(480), Gravity.BOTTOM or Gravity.END))
     }
 
+    private val expandedGroups = HashSet<String>()
+    private var notifMedia: MediaViews? = null
+
     private fun refreshNotifications() {
         if (!::notifList.isInitialized) return
         val items = NotifService.items()
         updateNotifChip(items)
         if (notifPanel.visibility != View.VISIBLE) return
         notifList.removeAllViews()
+        notifMedia?.let { mediaViews.remove(it) }; notifMedia = null
         if (!NotifService.enabled(this)) {
-            notifList.addView(infoCard("Izinkan akses notifikasi", "Supaya notifikasi tampil di sini seperti Samsung DeX.", "Izinkan") {
-                openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            notifList.addView(infoCard("Izinkan akses notifikasi", "Supaya notifikasi, balasan cepat dan media player berfungsi seperti notifikasi sistem.", "Izinkan") {
+                if (Sh.granted()) shizukuAutoGrant(true) else openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             })
             return
+        }
+        if (controller?.metadata != null) {
+            val mc = mediaCard(false).apply { background = rounded(0x24FFFFFF, 22); setPadding(dq(14), dq(14), dq(14), dq(10)) }
+            notifMedia = mediaViews.last()
+            notifList.addView(mc, lp(MATCH, WRAP).apply { bottomMargin = dq(10) })
+            updateMedia()
         }
         if (items.isEmpty()) {
             notifList.addView(text(14f, Ui.TEXT2, 1).apply {
                 text = "Tidak ada notifikasi"
                 gravity = Gravity.CENTER
-                setPadding(0, dq(60), 0, dq(60))
+                setPadding(0, dq(50), 0, dq(50))
             }, lp(MATCH, WRAP))
             return
         }
-        items.take(40).forEach { notifList.addView(notifCard(it), lp(MATCH, WRAP).apply { bottomMargin = dq(8) }) }
+        // group per app, newest app first (like Android / One UI)
+        val groups = LinkedHashMap<String, MutableList<StatusBarNotification>>()
+        items.take(60).forEach { groups.getOrPut(it.packageName) { mutableListOf() }.add(it) }
+        groups.forEach { (pkg, list) ->
+            if (list.size > 1) {
+                val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dq(6), dq(4), dq(2), dq(6)) }
+                head.addView(text(12.5f, Ui.TEXT2, 2).apply { text = "${appLabel(pkg)} · ${list.size}"; maxLines = 1 }, lp(0, WRAP, 1f))
+                if (list.size > 2) head.addView(text(12.5f, 0xFF8AB4FF.toInt(), 1).apply {
+                    text = if (pkg in expandedGroups) "Ciutkan" else "Lihat semua"
+                    setPadding(dq(10), dq(4), dq(10), dq(4))
+                    setOnClickListener { if (!expandedGroups.remove(pkg)) expandedGroups.add(pkg); refreshNotifications() }
+                })
+                head.addView(text(12.5f, 0xFF8AB4FF.toInt(), 1).apply {
+                    text = "Hapus"
+                    setPadding(dq(10), dq(4), dq(10), dq(4))
+                    setOnClickListener { list.filter { it.isClearable }.forEach { NotifService.dismiss(it.key) } }
+                })
+                notifList.addView(head, lp(MATCH, WRAP))
+            }
+            val show = if (list.size > 2 && pkg !in expandedGroups) list.take(2) else list
+            show.forEach { notifList.addView(notifCard(it) { closeAll() }, lp(MATCH, WRAP).apply { bottomMargin = dq(8) }) }
+            if (show.size < list.size) notifList.addView(text(12.5f, Ui.TEXT2, 1).apply {
+                text = "+${list.size - show.size} notifikasi lainnya"; gravity = Gravity.CENTER; setPadding(0, 0, 0, dq(10))
+                setOnClickListener { expandedGroups.add(pkg); refreshNotifications() }
+            }, lp(MATCH, WRAP))
+        }
     }
 
     private fun infoCard(title: String, body: String, action: String, onAction: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(Ui.CARD, 18)
+        background = rounded(0x26FFFFFF, 20)
         setPadding(dq(16), dq(14), dq(16), dq(14))
         addView(text(15f, Ui.TEXT, 2).apply { text = title })
         addView(text(13f, Ui.TEXT2).apply { text = body; setLineSpacing(0f, 1.15f) }, lp(MATCH, WRAP).apply { topMargin = dq(6) })
         addView(text(14f, Ui.WHITE, 1).apply {
             text = action
             gravity = Gravity.CENTER
-            background = ripple(Ui.BLUE, 12, rippleColor = 0x33FFFFFF)
+            background = ripple(Ui.BLUE, 14, rippleColor = 0x33FFFFFF)
             setPadding(dq(16), dq(10), dq(16), dq(10))
             setOnClickListener { onAction() }
         }, lp(WRAP, WRAP).apply { topMargin = dq(12) })
     }
 
-    private fun notifCard(sbn: StatusBarNotification): View {
+    private fun sendPI(pi: PendingIntent, fill: Intent? = null): Boolean = runCatching {
+        val opts = ActivityOptions.makeBasic()
+        if (Build.VERSION.SDK_INT >= 34) opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        pi.send(this, 0, fill, null, null, null, opts.toBundle())
+    }.isSuccess
+
+    @Suppress("DEPRECATION")
+    private fun largeIcon(n: Notification): android.graphics.drawable.Drawable? = runCatching {
+        n.getLargeIcon()?.loadDrawable(this) ?: (n.extras.getParcelable<Bitmap>(Notification.EXTRA_LARGE_ICON))?.let { android.graphics.drawable.BitmapDrawable(resources, it) }
+    }.getOrNull()
+
+    /** full notification card: app/time, title, text, large icon, progress, action buttons, inline reply, swipe/× to dismiss */
+    private fun notifCard(sbn: StatusBarNotification, onDone: () -> Unit): View {
         val n = sbn.notification
-        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val body = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
+        val ex = n.extras
+        val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+        val lines = ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        val body = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: lines?.lastOrNull() ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
         val app = apps.firstOrNull { it.pkg == sbn.packageName }
-        val appName = app?.label ?: runCatching {
-            packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
-        }.getOrDefault(sbn.packageName)
 
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = ripple(Ui.CARD, 18)
-            setPadding(dq(12), dq(12), dq(12), dq(12))
+            orientation = LinearLayout.VERTICAL
+            background = ripple(0x29FFFFFF, 20, 0x1AFFFFFF)
+            setPadding(dq(12), dq(12), dq(12), dq(10))
         }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val icon = ImageView(this)
         if (app != null) icon.setImageBitmap(app.icon) else runCatching { icon.setImageDrawable(packageManager.getApplicationIcon(sbn.packageName)) }
-        card.addView(icon, lp(dq(36), dq(36)))
+        row.addView(icon, lp(dq(34), dq(34)))
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        top.addView(text(12f, Ui.TEXT2, 1).apply { text = appName.uppercase(Locale.getDefault()); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(0, WRAP, 1f))
-        top.addView(text(12f, Ui.TEXT2).apply {
-            text = DateUtils.getRelativeTimeSpanString(sbn.postTime, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE)
-        })
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text(12f, Ui.TEXT2, 1).apply {
+            text = appLabel(sbn.packageName) + " · " + DateUtils.getRelativeTimeSpanString(sbn.postTime, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        }, lp(0, WRAP, 1f))
+        if (sbn.isClearable) top.addView(text(15f, Ui.TEXT2, 1).apply {
+            text = "✕"; gravity = Gravity.CENTER
+            background = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, oval(Color.WHITE))
+            setOnClickListener { card.animate().alpha(0f).translationX(card.width.toFloat()).setDuration(160).withEndAction { NotifService.dismiss(sbn.key) }.start() }
+        }, lp(dq(26), dq(26)))
         col.addView(top)
-        if (title.isNotEmpty()) col.addView(text(14f, Ui.TEXT, 2).apply { text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(MATCH, WRAP).apply { topMargin = dq(5) })
-        if (body.isNotEmpty()) col.addView(text(13.5f, Ui.TEXT).apply { text = body; maxLines = 3; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.12f) }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
-        card.addView(col, lp(0, WRAP, 1f).apply { leftMargin = dq(12) })
+        if (title.isNotEmpty()) col.addView(text(14.5f, Ui.TEXT, 2).apply { text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
+        if (body.isNotEmpty()) col.addView(text(13.5f, 0xE6F2F4F8.toInt()).apply { text = body; maxLines = 4; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.12f) }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
+        row.addView(col, lp(0, WRAP, 1f).apply { leftMargin = dq(12) })
+        largeIcon(n)?.let { d ->
+            val li = ImageView(this).apply { setImageDrawable(d); scaleType = ImageView.ScaleType.CENTER_CROP }
+            roundClip(li, dq(10).toFloat())
+            row.addView(li, lp(dq(42), dq(42)).apply { leftMargin = dq(10); topMargin = dq(16) })
+        }
+        card.addView(row)
+
+        val pMax = ex.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+        val indet = ex.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+        if (pMax > 0 || indet) {
+            val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = indet; max = max(1, pMax); progress = ex.getInt(Notification.EXTRA_PROGRESS, 0)
+                progressTintList = ColorStateList.valueOf(0xFF8AB4FF.toInt()); progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+            }
+            card.addView(pb, lp(MATCH, dq(6)).apply { topMargin = dq(10); leftMargin = dq(46) })
+        }
+
+        // actions (Reply, Mark as read, Pause, ...) + inline reply
+        val actions = n.actions?.filter { it.title != null }?.take(3).orEmpty()
+        if (actions.isNotEmpty()) {
+            val ar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dq(40), dq(6), 0, 0) }
+            val replyBox = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
+                background = rounded(0x33FFFFFF, 20); setPadding(dq(14), 0, dq(4), 0)
+            }
+            actions.forEach { a ->
+                val inputs = a.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
+                ar.addView(text(13.5f, 0xFF8AB4FF.toInt(), 2).apply {
+                    text = a.title.toString()
+                    maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dq(10), dq(8), dq(10), dq(8))
+                    background = ripple(Color.TRANSPARENT, 14, rippleColor = 0x30FFFFFF)
+                    setOnClickListener {
+                        if (inputs.isNotEmpty()) {
+                            replyBox.removeAllViews()
+                            val et = EditText(this@MainActivity).apply {
+                                hint = inputs[0].label ?: "Balas…"
+                                setHintTextColor(0x99FFFFFF.toInt()); setTextColor(Color.WHITE); textSize = 14f
+                                background = null; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
+                            }
+                            val send = iconView(R.drawable.ic_next, Color.WHITE).apply {
+                                setPadding(dq(8), dq(8), dq(8), dq(8)); background = oval(Ui.BLUE)
+                            }
+                            val doSend = {
+                                val msg = et.text.toString().trim()
+                                if (msg.isNotEmpty()) {
+                                    val all = a.remoteInputs
+                                    val fill = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                                    RemoteInput.addResultsToIntent(all, fill, Bundle().apply { putCharSequence(inputs[0].resultKey, msg) })
+                                    if (Build.VERSION.SDK_INT >= 28) RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT)
+                                    if (sendPI(a.actionIntent, fill)) toast("Balasan terkirim") else toast("Gagal mengirim balasan")
+                                    hideKeyboardOf(et)
+                                    replyBox.visibility = View.GONE
+                                }
+                            }
+                            et.setOnEditorActionListener { _, _, _ -> doSend(); true }
+                            send.setOnClickListener { doSend() }
+                            replyBox.addView(et, lp(0, dq(44), 1f))
+                            replyBox.addView(send, lp(dq(36), dq(36)))
+                            replyBox.visibility = View.VISIBLE
+                            et.requestFocus()
+                            et.post { getSystemService(InputMethodManager::class.java)?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT) }
+                        } else {
+                            a.actionIntent?.let { sendPI(it) }
+                        }
+                    }
+                }, lp(WRAP, WRAP))
+            }
+            card.addView(ar)
+            card.addView(replyBox, lp(MATCH, WRAP).apply { topMargin = dq(6) })
+        }
 
         card.setOnClickListener {
             val pi = n.contentIntent
             if (pi != null) {
-                runCatching {
-                    val opts = ActivityOptions.makeBasic()
-                    if (Build.VERSION.SDK_INT >= 34) opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                    pi.send(this, 0, null, null, null, null, opts.toBundle())
-                }
+                sendPI(pi)
                 if ((n.flags and Notification.FLAG_AUTO_CANCEL) != 0) NotifService.dismiss(sbn.key)
-            } else {
-                app?.let { launch(it, null, false) }
-            }
-            closeAll()
+            } else app?.let { launch(it, null, false) }
+            onDone()
         }
         if (sbn.isClearable) {
             var downX = 0f
             card.setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> downX = e.rawX
-                    MotionEvent.ACTION_MOVE -> { val dx = e.rawX - downX; if (abs(dx) > dq(8)) { v.translationX = dx; v.alpha = 1f - min(1f, abs(dx) / v.width) } }
+                    MotionEvent.ACTION_MOVE -> { val dx = e.rawX - downX; if (abs(dx) > dq(10)) { v.parent?.requestDisallowInterceptTouchEvent(true); v.translationX = dx; v.alpha = 1f - min(1f, abs(dx) / v.width) } }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         val dx = e.rawX - downX
                         if (abs(dx) > v.width / 3) {
                             v.animate().translationX(if (dx > 0) v.width.toFloat() else -v.width.toFloat()).alpha(0f).setDuration(160)
                                 .withEndAction { NotifService.dismiss(sbn.key) }.start()
                             return@setOnTouchListener true
-                        } else if (abs(dx) > dq(8)) {
+                        } else if (abs(dx) > dq(10)) {
                             v.animate().translationX(0f).alpha(1f).setDuration(180).start()
                             return@setOnTouchListener true
                         }
@@ -1395,6 +1712,55 @@ class MainActivity : Activity() {
             }
         }
         return card
+    }
+
+    private fun hideKeyboardOf(v: View) {
+        getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(v.windowToken, 0)
+        v.clearFocus()
+    }
+
+    // ---------- heads-up banner (new notifications pop in at the top, like the system) ----------
+
+    private var huView: View? = null
+    private val huHide = Runnable { dismissHeadsUp() }
+
+    private fun showHeadsUp(sbn: StatusBarNotification) {
+        if (!built || !resumed || !prefs.headsUp) return
+        if (notifPanel.visibility == View.VISIBLE) return
+        huView?.let { root.removeView(it) }
+        main.removeCallbacks(huHide)
+        val wrap = FrameLayout(this).apply { elevation = dq(18).toFloat(); setPadding(dq(4), dq(4), dq(4), dq(4)) }
+        glass(wrap, 0xB3141B24.toInt(), dq(26), 0x40FFFFFF)
+        val card = notifCard(sbn) { dismissHeadsUp() }
+        card.background = ripple(Color.TRANSPARENT, 22, rippleColor = 0x1AFFFFFF)
+        wrap.addView(card, flp(MATCH, WRAP))
+        val w = min(dq(440), root.width - insetL - insetR - dq(24))
+        root.addView(wrap, flp(w, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + dq(10) })
+        huView = wrap
+        // swipe up to hide
+        var downY = 0f
+        wrap.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downY = e.rawY; main.removeCallbacks(huHide) }
+                MotionEvent.ACTION_MOVE -> v.translationY = min(0f, e.rawY - downY)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (e.rawY - downY < -dq(30)) dismissHeadsUp() else { v.animate().translationY(0f).setDuration(160).start(); main.postDelayed(huHide, 5000) }
+                }
+            }
+            true
+        }
+        wrap.translationY = -dq(140).toFloat(); wrap.alpha = 0f
+        wrap.animate().alpha(1f).setDuration(140).start()
+        spring(wrap, DynamicAnimation.TRANSLATION_Y, 0f, 520f, 0.75f)
+        main.postDelayed(huHide, 5500)
+    }
+
+    private fun dismissHeadsUp() {
+        main.removeCallbacks(huHide)
+        val v = huView ?: return
+        huView = null
+        v.animate().translationY(-v.height.toFloat() - dq(30)).alpha(0f).setDuration(180).setInterpolator(accelerate)
+            .withEndAction { root.removeView(v) }.start()
     }
 
     // ---------- quick panel (Samsung DeX) ----------
@@ -1457,17 +1823,30 @@ class MainActivity : Activity() {
         qsPanel.addView(head)
 
         // 4 x 2 round toggles
+        // with Shizuku the connectivity tiles toggle directly; long-press always opens the settings page
         val tiles = listOf(
-            qsTile("wifi", R.drawable.ic_wifi, "Wi-Fi") { closeAll(); openPanel("android.settings.panel.action.WIFI", Settings.ACTION_WIFI_SETTINGS) },
-            qsTile("bt", R.drawable.ic_bluetooth, "Bluetooth") { closeAll(); openSettings(Settings.ACTION_BLUETOOTH_SETTINGS) },
-            qsTile("data", R.drawable.ic_signal, "Data") { closeAll(); openPanel("android.settings.panel.action.INTERNET_CONNECTIVITY", Settings.ACTION_WIRELESS_SETTINGS) },
-            qsTile("plane", R.drawable.ic_plane, "Pesawat") { closeAll(); openSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS) },
+            qsTile("wifi", R.drawable.ic_wifi, "Wi-Fi", { closeAll(); openSettings(Settings.ACTION_WIFI_SETTINGS) }) {
+                if (!shToggle("wifi", "svc wifi enable", "svc wifi disable")) { closeAll(); openPanel("android.settings.panel.action.WIFI", Settings.ACTION_WIFI_SETTINGS) }
+            },
+            qsTile("bt", R.drawable.ic_bluetooth, "Bluetooth", { closeAll(); openSettings(Settings.ACTION_BLUETOOTH_SETTINGS) }) {
+                if (!shToggle("bt", "svc bluetooth enable || cmd bluetooth_manager enable", "svc bluetooth disable || cmd bluetooth_manager disable")) { closeAll(); openSettings(Settings.ACTION_BLUETOOTH_SETTINGS) }
+            },
+            qsTile("data", R.drawable.ic_signal, "Data", { closeAll(); openSettings(Settings.ACTION_DATA_ROAMING_SETTINGS) }) {
+                if (!shToggle("data", "svc data enable", "svc data disable")) { closeAll(); openPanel("android.settings.panel.action.INTERNET_CONNECTIVITY", Settings.ACTION_WIRELESS_SETTINGS) }
+            },
+            qsTile("plane", R.drawable.ic_plane, "Pesawat", { closeAll(); openSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS) }) {
+                if (!shToggle("plane", "cmd connectivity airplane-mode enable", "cmd connectivity airplane-mode disable")) { closeAll(); openSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS) }
+            },
             qsTile("torch", R.drawable.ic_flashlight, "Senter") { toggleTorch() },
             qsTile("rotate", R.drawable.ic_rotate, "Rotasi") { toggleRotation() },
             qsTile("dnd", R.drawable.ic_moon, "Jgn ganggu", { openIntent(Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)) }) { toggleDnd() },
             qsTile("wall", R.drawable.ic_image, "Wallpaper") { pickWallpaper() },
+            qsTile("shot", R.drawable.ic_image, "Screenshot") { shizukuOr("Screenshot") { closeAll(); main.postDelayed({ Sh.key(120) }, 450) } },
+            qsTile("lock", R.drawable.ic_power, "Kunci layar") { shizukuOr("Kunci layar") { closeAll(); Sh.key(223) } },
+            qsTile("ff", R.drawable.ic_grid, "Jendela") { toggleFreeformSetting() },
+            qsTile("sh", R.drawable.ic_settings, "Shizuku") { closeAll(); shizukuDialog() },
         )
-        for (r in 0 until 2) {
+        for (r in 0 until 3) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (c in 0 until 4) row.addView(tiles[r * 4 + c], lp(0, WRAP, 1f))
             qsPanel.addView(row, lp(MATCH, WRAP).apply { topMargin = dq(if (r == 0) 18 else 14) })
@@ -1511,8 +1890,12 @@ class MainActivity : Activity() {
         val nm = getSystemService(NotificationManager::class.java)
         styleTile("dnd", nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL)
         styleTile("wall", false)
+        styleTile("shot", false)
+        styleTile("lock", false)
+        styleTile("ff", freeformEnabledSetting())
+        styleTile("sh", Sh.granted())
 
-        brightness.locked = !Settings.System.canWrite(this)
+        brightness.locked = !Settings.System.canWrite(this) && !Sh.granted()
         val b = runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(128)
         brightness.value = b / 255f
         val am = getSystemService(AudioManager::class.java)
@@ -1596,7 +1979,7 @@ class MainActivity : Activity() {
     private fun toggleCalendar() {
         if (!built) return
         if (calPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(mediaPanel)
         calMonth.timeInMillis = System.currentTimeMillis()
         renderCalendar()
         showPanel(calPanel)
@@ -1607,8 +1990,13 @@ class MainActivity : Activity() {
         openIntent(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
     }
 
+    private var lastShBright = 0L
     private fun setBrightness(v: Float) {
-        if (!Settings.System.canWrite(this)) return
+        if (!Settings.System.canWrite(this)) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastShBright > 120) { lastShBright = now; Sh.run("settings put system screen_brightness_mode 0; settings put system screen_brightness ${(v * 255).toInt().coerceIn(5, 255)}") }
+            return
+        }
         runCatching {
             Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
             Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, (v * 255).toInt().coerceIn(5, 255))
@@ -1616,7 +2004,12 @@ class MainActivity : Activity() {
     }
 
     private fun toggleRotation() {
-        if (!Settings.System.canWrite(this)) { askWriteSettings(); return }
+        if (!Settings.System.canWrite(this)) {
+            val cur = runCatching { Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION) }.getOrDefault(0)
+            val started = Sh.run("settings put system accelerometer_rotation ${if (cur == 1) 0 else 1}", done = { refreshQs() })
+            if (started) return
+            askWriteSettings(); return
+        }
         runCatching {
             val cur = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0)
             Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (cur == 1) 0 else 1)
@@ -1674,22 +2067,26 @@ class MainActivity : Activity() {
     }
 
     private fun seedDefaults() {
-        if (prefs.getSeeded4() || apps.isEmpty()) return
+        if (prefs.getSeeded5() || apps.isEmpty()) return
         val wanted = listOf(
             "app.rvx.android.apps.youtube.music", "com.google.android.apps.youtube.music", "com.spotify.music",
             "com.instagram.android", "com.whatsapp", "com.android.chrome", "com.google.android.youtube"
         )
         val found = wanted.mapNotNull { p -> apps.firstOrNull { it.pkg == p }?.key }.distinct().take(2)
             .ifEmpty { apps.take(2).map { it.key } }
-        prefs.desktop = found + listOf("sys:mirroring", "sys:audio", "sys:call", "sys:contacts")
-        prefs.setSeeded4()
+        val seed = found + listOf("sys:mirroring", "sys:audio", "sys:call", "sys:contacts")
+        if (prefs.desktop(true).isEmpty()) prefs.setDesktop(true, seed)
+        if (prefs.desktop(false).isEmpty()) prefs.setDesktop(false, seed)
+        prefs.setSeeded5()
     }
 
     private fun toggleDesktop(key: String) {
-        val list = prefs.desktop.toMutableList()
-        if (!list.remove(key)) list.add(key)
-        prefs.desktop = list
+        val list = prefs.desktop(landscape).toMutableList()
+        val added = !list.remove(key)
+        if (added) list.add(key)
+        prefs.setDesktop(landscape, list)
         refreshDesktop()
+        toast((if (added) "Ditambahkan ke desktop " else "Dihapus dari desktop ") + if (landscape) "landscape" else "portrait")
     }
 
     // ================= panels =================
@@ -1707,27 +2104,31 @@ class MainActivity : Activity() {
         v.pivotY = if (v.height > 0) v.height.toFloat() else dq(400).toFloat()
         // liquid morph: starts slightly squashed, springs into shape
         v.scaleX = 0.9f; v.scaleY = 0.82f
+        // hardware layer while it springs in: the glass is rasterised once instead of every frame (G85)
+        v.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         v.animate().alpha(1f).setDuration(150).setInterpolator(DecelerateInterpolator()).start()
-        spring(v, DynamicAnimation.TRANSLATION_Y, 0f, 520f, 0.78f)
+        spring(v, DynamicAnimation.TRANSLATION_Y, 0f, 520f, 0.78f) { v.setLayerType(View.LAYER_TYPE_NONE, null) }
         spring(v, DynamicAnimation.SCALE_X, 1f, 480f, 0.66f)
         spring(v, DynamicAnimation.SCALE_Y, 1f, 420f, 0.6f)
         scrim.visibility = View.VISIBLE
     }
 
-    /** cascade the visible drawer icons in, like Launchpad */
+    /** cascade the icons of the current page in (only ~20-40 views, cheap on G85) */
     private fun staggerDrawer() {
-        val lm = drawerGrid.layoutManager ?: return
+        val page = pager.findViewHolderForAdapterPosition(curPage)?.itemView as? LinearLayout ?: return
         var n = 0
-        for (i in 0 until lm.childCount) {
-            val c = lm.getChildAt(i) ?: continue
-            c.animate().cancel()
-            c.alpha = 0f
-            c.translationY = u(26).toFloat()
-            c.scaleX = 0.9f; c.scaleY = 0.9f
-            c.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setStartDelay((60 + min(n, 28) * 11).toLong()).setDuration(300)
-                .setInterpolator(emphasized).start()
-            n++
+        for (r in 0 until page.childCount) {
+            val row = page.getChildAt(r) as? LinearLayout ?: continue
+            for (c in 0 until row.childCount) {
+                val v = row.getChildAt(c)
+                if (v.visibility != View.VISIBLE) continue
+                v.animate().cancel()
+                v.alpha = 0f; v.translationY = u(22).toFloat(); v.scaleX = 0.92f; v.scaleY = 0.92f
+                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setStartDelay((40 + min(n, 24) * 10).toLong()).setDuration(260)
+                    .setInterpolator(emphasized).start()
+                n++
+            }
         }
     }
 
@@ -1737,18 +2138,17 @@ class MainActivity : Activity() {
         listOf(R.id.spring_sx, R.id.spring_sy, R.id.spring_ty).forEach { (v.getTag(it) as? SpringAnimation)?.cancel() }
         v.animate().alpha(0f).translationY(dq(14).toFloat()).scaleX(0.94f).scaleY(0.9f)
             .setDuration(140).setInterpolator(accelerate).withLayer()
-            .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f }.start()
+            .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f; v.setLayerType(View.LAYER_TYPE_NONE, null) }.start()
     }
 
     private fun openDrawer(focusSearch: Boolean) {
         if (!built) return
         if (taskbar.visibility != View.VISIBLE) setTaskbarHidden(false)
-        hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
+        hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         if (drawer.visibility != View.VISIBLE) {
             filterDrawer()
-            drawerGrid.scrollToPosition(0)
             showPanel(drawer)
-            drawerGrid.post { staggerDrawer() }
+            pager.post { staggerDrawer() }
         }
         if (focusSearch) {
             search.requestFocus()
@@ -1760,7 +2160,7 @@ class MainActivity : Activity() {
 
     private fun toggleNotif() {
         if (notifPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(drawer); hidePanel(qsPanel); hidePanel(calPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         updateClock()
         showPanel(notifPanel)
         refreshNotifications()
@@ -1768,7 +2168,7 @@ class MainActivity : Activity() {
 
     private fun toggleQs() {
         if (qsPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(calPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         refreshQs()
         showPanel(qsPanel)
     }
@@ -1778,7 +2178,8 @@ class MainActivity : Activity() {
         hideKeyboard()
         homeGrid.endEdit()
         if (search.text.isNotEmpty()) search.setText("")
-        hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
+        hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
+        notifPanel.translationY = 0f
         scrim.visibility = View.GONE
     }
 
@@ -1812,7 +2213,7 @@ class MainActivity : Activity() {
     // ================= menus =================
 
     private fun appMenu(a: AppInfo, anchor: View) {
-        val desk = prefs.desktop
+        val desk = prefs.desktop(landscape)
         popup(anchor, listOf(
             "Buka" to { launch(a, anchor, false) },
             "Buka di jendela" to { launch(a, anchor, true) },
@@ -1828,13 +2229,16 @@ class MainActivity : Activity() {
 
     private fun homeMenu(x: Int, y: Int) {
         popupAt(x, y, 0, listOf(
-            "Tambah widget" to { pickWidget() },
+            "Atur posisi ikon & widget" to { enterEditMode() },
+            "Tambah widget (${if (landscape) "landscape" else "portrait"})" to { pickWidget() },
             "Ukuran UI (${(prefs.uiScale * 100).roundToInt()}%)" to { pickUiScale() },
             "Ganti wallpaper" to { pickWallpaper() },
             "Efek kaca (blur wallpaper)" to { enableGlass() },
             "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
-            "Taskbar overlay di atas aplikasi" to { closeAll(); setupOverlay() },
+            (if (prefs.hideStatusBar) "Tampilkan status bar" else "Sembunyikan status bar") to { prefs.hideStatusBar = !prefs.hideStatusBar; applySystemBars() },
+            (if (prefs.headsUp) "Matikan pop-up notifikasi" else "Nyalakan pop-up notifikasi") to { prefs.headsUp = !prefs.headsUp },
+            "Shizuku${if (Sh.granted()) " ✓" else ""}" to { shizukuDialog() },
             "Tombol navigasi (aksesibilitas)" to { openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
             "Akses notifikasi & media" to { openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
             "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
@@ -1859,27 +2263,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun setupOverlay() {
-        val on = prefs.overlayTaskbar
-        val ready = NavService.enabled(this)
-        AlertDialog.Builder(this, dialogTheme())
-            .setTitle("Taskbar overlay")
-            .setMessage(
-                (if (on) "Status: AKTIF. " else "Status: MATI. ") +
-                    "Taskbar kaca melayang muncul di atas aplikasi lain (Kembali/Home/Recent, aplikasi terakhir, notifikasi, QS, jam). " +
-                    "Geser ke bawah atau tekan panah untuk menyembunyikan, ketuk pegangan untuk memunculkan lagi.\n\n" +
-                    (if (ready) "Layanan aksesibilitas sudah aktif." else "Butuh layanan aksesibilitas \"Desktop Launcher\" (tanpa izin overlay tambahan).")
-            )
-            .setPositiveButton(if (on) "Matikan" else "Aktifkan") { _, _ ->
-                prefs.overlayTaskbar = !on
-                if (!on && !ready) openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                else toast(if (!on) "Taskbar overlay aktif" else "Taskbar overlay dimatikan")
-            }
-            .setNeutralButton("Aksesibilitas") { _, _ -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
-            .setNegativeButton("Tutup", null)
-            .show()
-    }
-
     private fun pickUiScale() {
         val opts = floatArrayOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f)
         val labels = opts.map { "${(it * 100).roundToInt()}%" + if (it == 1.0f) " (ikut DPI)" else "" }.toTypedArray()
@@ -1893,11 +2276,160 @@ class MainActivity : Activity() {
 
     private fun powerMenu() {
         closeAll()
-        AlertDialog.Builder(this, if (Ui.dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+        if (!Sh.granted()) {
+            if (NavService.act(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)) return
+            AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Daya")
+                .setMessage("Aktifkan Shizuku agar launcher bisa mengunci layar, mulai ulang dan mematikan HP langsung dari sini.")
+                .setPositiveButton("Shizuku") { _, _ -> shizukuDialog() }
+                .setNegativeButton("Tutup", null)
+                .show()
+            return
+        }
+        val items = arrayOf("Kunci layar", "Mulai ulang", "Matikan", "Menu daya sistem")
+        AlertDialog.Builder(this, dialogTheme())
             .setTitle("Daya")
-            .setMessage("Android tidak mengizinkan launcher mematikan HP secara langsung. Tahan tombol daya untuk menu matikan/mulai ulang.")
-            .setPositiveButton("Oke", null)
+            .setItems(items) { _, i ->
+                when (i) {
+                    0 -> Sh.key(223)
+                    1 -> confirm("Mulai ulang HP?") { Sh.run("svc power reboot || reboot") }
+                    2 -> confirm("Matikan HP?") { Sh.run("svc power shutdown || reboot -p") }
+                    3 -> Sh.run("input keyevent --longpress 26")
+                }
+            }
+            .setNegativeButton("Batal", null)
             .show()
+    }
+
+    private fun confirm(msg: String, yes: () -> Unit) {
+        AlertDialog.Builder(this, dialogTheme()).setMessage(msg)
+            .setPositiveButton("Ya") { _, _ -> yes() }.setNegativeButton("Batal", null).show()
+    }
+
+    // ================= Shizuku =================
+
+    private fun shizukuOr(feature: String, action: () -> Unit) {
+        if (Sh.granted()) action()
+        else { toast("$feature butuh Shizuku"); closeAll(); shizukuDialog() }
+    }
+
+    /** toggle a connectivity tile through Shizuku; false when Shizuku is not available */
+    private fun shToggle(id: String, on: String, off: String): Boolean {
+        if (!Sh.granted() || !prefs.useShizuku) return false
+        val isOn = runCatching {
+            when (id) {
+                "wifi" -> applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled
+                "bt" -> android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
+                "data" -> Settings.Global.getInt(contentResolver, "mobile_data", 0) == 1
+                "plane" -> Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+                else -> false
+            }
+        }.getOrDefault(false)
+        styleTile(id, !isOn)
+        Sh.run(if (isOn) off else on) { main.postDelayed({ if (qsPanel.visibility == View.VISIBLE) refreshQs() }, 700) }
+        return true
+    }
+
+    private fun onShizukuChanged() {
+        if (Sh.granted() && !getSharedPreferences("desktop", MODE_PRIVATE).getBoolean("sh_auto", false)) shizukuAutoGrant(false)
+        if (built && qsPanel.visibility == View.VISIBLE) refreshQs()
+    }
+
+    /** grant everything the launcher needs in one go (notification access, write settings, file access for blur, DND, widgets, freeform) */
+    private fun shizukuAutoGrant(verbose: Boolean) {
+        val p = packageName
+        val cmd = listOf(
+            "cmd notification allow_listener $p/$p.NotifService",
+            "cmd notification allow_dnd $p",
+            "appops set $p WRITE_SETTINGS allow",
+            "appops set $p MANAGE_EXTERNAL_STORAGE allow",
+            "pm grant $p android.permission.READ_EXTERNAL_STORAGE",
+            "appwidget grantbind --package $p --user current",
+            "settings put global enable_freeform_support 1",
+            "settings put global force_resizable_activities 1",
+        ).joinToString("; ") { "$it 2>/dev/null" }
+        val started = Sh.run(cmd) {
+            getSharedPreferences("desktop", MODE_PRIVATE).edit().putBoolean("sh_auto", true).apply()
+            loadBlur()
+            main.postDelayed({ setupMedia(); refreshNotifications() }, 800)
+            toast("Shizuku: izin notifikasi, setelan sistem, blur wallpaper, widget & jendela aktif")
+        }
+        if (!started && verbose) shizukuDialog()
+    }
+
+    private fun shizukuDialog() {
+        val installed = runCatching { packageManager.getPackageInfo("moe.shizuku.privileged.api", 0) }.isSuccess
+        val state = when {
+            Sh.granted() -> "AKTIF ✓"
+            Sh.running() -> "berjalan, tapi Desktop Launcher belum diizinkan"
+            installed -> "terpasang, tapi belum dijalankan (buka Shizuku → Start)"
+            else -> "belum terpasang"
+        }
+        val b = AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Shizuku")
+            .setMessage("Status: $state\n\n" +
+                "Dengan Shizuku launcher bisa:\n" +
+                "• Tombol Kembali / Home / Recent tanpa aksesibilitas\n" +
+                "• Wi-Fi, Bluetooth, Data, Mode pesawat langsung dari panel\n" +
+                "• Kecerahan & rotasi, screenshot, kunci layar, restart, matikan\n" +
+                "• Buka aplikasi di jendela (freeform)\n" +
+                "• Otomatis memberi izin notifikasi, blur wallpaper & widget")
+            .setNegativeButton("Tutup", null)
+        when {
+            Sh.granted() -> b.setPositiveButton("Atur izin otomatis") { _, _ -> shizukuAutoGrant(true) }
+            Sh.running() -> b.setPositiveButton("Izinkan") { _, _ -> if (!Sh.request()) toast("Izinkan Desktop Launcher dari aplikasi Shizuku") }
+            installed -> b.setPositiveButton("Buka Shizuku") { _, _ -> packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { openIntent(it) } }
+            else -> b.setPositiveButton("Unduh Shizuku") { _, _ ->
+                if (runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=moe.shizuku.privileged.api")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure)
+                    openIntent(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
+            }
+        }
+        b.show()
+    }
+
+    private fun freeformEnabledSetting(): Boolean {
+        val g = { k: String -> runCatching { Settings.Global.getInt(contentResolver, k, 0) }.getOrDefault(0) }
+        return g("enable_freeform_support") == 1 || g("force_resizable_activities") == 1
+    }
+
+    private fun toggleFreeformSetting() {
+        if (!Sh.granted()) { closeAll(); openSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS); toast("Aktifkan \"jendela bentuk bebas\" atau pakai Shizuku"); return }
+        val on = freeformEnabledSetting()
+        val v = if (on) 0 else 1
+        Sh.run("settings put global enable_freeform_support $v; settings put global force_resizable_activities $v") {
+            refreshQs(); toast(if (on) "Mode jendela dimatikan" else "Mode jendela aktif (beberapa ROM perlu restart)")
+        }
+    }
+
+    // ================= desktop edit mode =================
+
+    private var editPill: View? = null
+
+    private fun enterEditMode() {
+        if (!built) return
+        closeAll()
+        homeGrid.editMode = true
+        editPill?.let { root.removeView(it) }
+        val pill = text(14f, Color.WHITE, 2).apply {
+            text = "Seret ikon & widget untuk memindah  ·  Selesai"
+            gravity = Gravity.CENTER
+            setPadding(dq(18), dq(10), dq(18), dq(10))
+            elevation = dq(14).toFloat()
+            setOnClickListener { exitEditMode() }
+        }
+        glass(pill, 0xCC2563EB.toInt(), dq(22), 0x40FFFFFF)
+        root.addView(pill, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + dq(10) })
+        editPill = pill
+        for (i in 0 until homeGrid.childCount) homeGrid.getChildAt(i).animate().scaleX(0.94f).scaleY(0.94f).setDuration(160).start()
+    }
+
+    private fun exitEditMode() {
+        if (!built || !homeGrid.editMode) return
+        homeGrid.editMode = false
+        homeGrid.endEdit()
+        editPill?.let { root.removeView(it) }; editPill = null
+        for (i in 0 until homeGrid.childCount) homeGrid.getChildAt(i).animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        saveHomePositions()
     }
 
     private fun popup(anchor: View, items: List<Pair<String, () -> Unit>>) {
@@ -1952,10 +2484,19 @@ class MainActivity : Activity() {
     }
 
     private fun launch(a: AppInfo, v: View?, windowed: Boolean) {
+        if (windowed && Sh.granted()) {
+            val comp = a.component.flattenToShortString()
+            val enable = if (freeformEnabledSetting()) "" else "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; "
+            Sh.run("${enable}am start -n $comp --windowingMode 5 --display ${currentDisplayId()} -f 0x10000000") { out ->
+                if (out == null || out.contains("Error")) launch(a, v, false)
+            }
+            prefs.addRecent(a.key); running.add(a.key); closeAll()
+            return
+        }
         if (windowed && !freeformEnabled()) {
             AlertDialog.Builder(this, if (Ui.dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                 .setTitle("Mode jendela belum aktif")
-                .setMessage("Buka Opsi pengembang, aktifkan \"Aktifkan jendela bentuk bebas\" dan \"Paksa aktivitas dapat diubah ukurannya\", lalu restart HP.")
+                .setMessage("Buka Opsi pengembang, aktifkan \"Aktifkan jendela bentuk bebas\" dan \"Paksa aktivitas dapat diubah ukurannya\", lalu restart HP. Atau aktifkan Shizuku agar launcher mengaturnya sendiri.")
                 .setPositiveButton("Opsi pengembang") { _, _ -> openSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) }
                 .setNegativeButton("Buka biasa") { _, _ -> launch(a, v, false) }
                 .show()

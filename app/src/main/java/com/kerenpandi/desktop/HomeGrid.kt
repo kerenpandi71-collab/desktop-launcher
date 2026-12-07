@@ -35,6 +35,8 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
 
     /** called after an item moved / resized so the owner can persist it */
     var onChanged: ((View) -> Unit)? = null
+    /** edit mode: icons/widgets follow the finger immediately, no long-press needed */
+    var editMode = false
     private var editingBox: WidgetBox? = null
     private val ease = PathInterpolator(0.2f, 0f, 0f, 1f)
 
@@ -121,7 +123,8 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
         lp.cx = tx; lp.cy = ty
         v.translationX = px - tx * cellW
         v.translationY = py - ty * cellH
-        v.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(ease).start()
+        val sc = if (editMode) 0.94f else 1f
+        v.animate().translationX(0f).translationY(0f).scaleX(sc).scaleY(sc).setDuration(220).setInterpolator(ease).start()
         v.elevation = 0f
         requestLayout()
         onChanged?.invoke(v)
@@ -150,14 +153,22 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY; lifted = false; dragging = false; cancelled = false
-                    v.isPressed = true
-                    v.postDelayed(longRun, ViewConfiguration.getLongPressTimeout().toLong())
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    if (editMode) {
+                        lifted = true; endEdit()
+                        v.elevation = 24f
+                        v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(100).start()
+                    } else {
+                        v.isPressed = true
+                        v.postDelayed(longRun, (ViewConfiguration.getLongPressTimeout() * 0.8f).toLong())
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX; val dy = e.rawY - downY
                     val moved = abs(dx) > slop || abs(dy) > slop
                     if (!lifted) {
-                        if (moved) { v.removeCallbacks(longRun); v.isPressed = false; cancelled = true }
+                        // tolerate finger jitter before the long-press fires
+                        if (abs(dx) > slop * 2 || abs(dy) > slop * 2) { v.removeCallbacks(longRun); v.isPressed = false; cancelled = true }
                     } else {
                         if (!dragging && moved) dragging = true
                         if (dragging) { v.translationX = dx; v.translationY = dy }
@@ -167,6 +178,7 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
                     v.removeCallbacks(longRun); v.isPressed = false
                     when {
                         dragging -> drop(v)
+                        lifted && editMode -> settleEdit(v)
                         lifted -> { settle(v); onMenu(v) }
                         !cancelled -> onClick()
                     }
@@ -178,6 +190,11 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
             }
             true
         }
+    }
+
+    private fun settleEdit(v: View) {
+        v.elevation = 0f
+        v.animate().scaleX(0.94f).scaleY(0.94f).translationX(0f).translationY(0f).setDuration(160).setInterpolator(ease).start()
     }
 
     private fun settle(v: View) {
@@ -260,6 +277,7 @@ class WidgetBox(ctx: Context, private val grid: HomeGrid, private val onDelete: 
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         if (editing) return true
+        if (grid.editMode && e.actionMasked == MotionEvent.ACTION_DOWN) { setEditing(true); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; fired = false; postDelayed(longRun, ViewConfiguration.getLongPressTimeout().toLong()) }
             MotionEvent.ACTION_MOVE -> if (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop) removeCallbacks(longRun)

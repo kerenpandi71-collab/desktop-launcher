@@ -13,41 +13,50 @@ class Prefs(ctx: Context) {
     var pinned: List<String>
         get() = get("pinned")
         set(v) = put("pinned", v)
-    var desktop: List<String>
-        get() = get("desktop")
-        set(v) = put("desktop", v)
     var recents: List<String>
         get() = get("recents")
         set(v) = put("recents", v)
-    var showClock: Boolean
-        get() = bool("clock", true)
-        set(v) = setBool("clock", v)
     var taskbarHidden: Boolean
         get() = bool("tb_hidden", false)
         set(v) = setBool("tb_hidden", v)
-    var seeded: Boolean
-        get() = bool("seeded", false)
-        set(v) = setBool("seeded", v)
-    var freeformHint: Boolean
-        get() = bool("ff_hint", false)
-        set(v) = setBool("ff_hint", v)
+    var hideStatusBar: Boolean
+        get() = bool("hide_sb", true)
+        set(v) = setBool("hide_sb", v)
+    var headsUp: Boolean
+        get() = bool("heads_up", true)
+        set(v) = setBool("heads_up", v)
+    var useShizuku: Boolean
+        get() = bool("use_shizuku", true)
+        set(v) = setBool("use_shizuku", v)
 
     var iconShape: Int
         get() = sp.getInt("icon_shape", 0)
         set(v) = sp.edit().putInt("icon_shape", v).apply()
-    var overlayTaskbar: Boolean
-        get() = bool("overlay_tb", true)
-        set(v) = setBool("overlay_tb", v)
-    var overlayHidden: Boolean
-        get() = bool("overlay_hidden", false)
-        set(v) = setBool("overlay_hidden", v)
     var glassStrength: Int
         get() = sp.getInt("glass_strength", 1)
         set(v) = sp.edit().putInt("glass_strength", v).apply()
-
     var uiScale: Float
         get() = sp.getFloat("ui_scale", 1f)
         set(v) = sp.edit().putFloat("ui_scale", v).apply()
+    var sortDesc: Boolean
+        get() = bool("sort_desc", false)
+        set(v) = setBool("sort_desc", v)
+
+    // ---------- desktop icons + widgets, stored separately for portrait / landscape ----------
+
+    private fun migrate() {
+        if (bool("split_v5", false)) return
+        val d = get("desktop"); val w = get("widgets")
+        sp.edit()
+            .putString("desktop_l", d.joinToString("|")).putString("desktop_p", d.joinToString("|"))
+            .putString("widgets_l", w.joinToString("|")).putString("widgets_p", w.joinToString("|"))
+            .putBoolean("split_v5", true).apply()
+    }
+
+    fun desktop(land: Boolean): List<String> { migrate(); return get(if (land) "desktop_l" else "desktop_p") }
+    fun setDesktop(land: Boolean, v: List<String>) { migrate(); put(if (land) "desktop_l" else "desktop_p", v.distinct()) }
+    fun widgets(land: Boolean): List<String> { migrate(); return get(if (land) "widgets_l" else "widgets_p") }
+    fun setWidgets(land: Boolean, v: List<String>) { migrate(); put(if (land) "widgets_l" else "widgets_p", v.distinct()) }
 
     /** cell positions per orientation: id -> [cx, cy, sx, sy] */
     fun positions(land: Boolean): MutableMap<String, IntArray> {
@@ -62,21 +71,11 @@ class Prefs(ctx: Context) {
         return m
     }
     fun savePositions(land: Boolean, m: Map<String, IntArray>) {
-        sp.edit().putString(if (land) "pos_l" else "pos_p", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).apply()
+        sp.edit().putString(if (land) "pos_l" else "pos_p", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).commit()
     }
 
-    var widgets: List<String>
-        get() = get("widgets")
-        set(v) = put("widgets", v)
-    var sortDesc: Boolean
-        get() = bool("sort_desc", false)
-        set(v) = setBool("sort_desc", v)
-    var askedA11y: Boolean
-        get() = bool("asked_a11y", false)
-        set(v) = setBool("asked_a11y", v)
-
-    fun getSeeded4() = bool("seeded_v4", false)
-    fun setSeeded4() = setBool("seeded_v4", true)
+    fun getSeeded5() = bool("seeded_v4", false)
+    fun setSeeded5() = setBool("seeded_v4", true)
 
     fun addRecent(k: String) {
         recents = (listOf(k) + recents.filter { it != k }).take(8)
