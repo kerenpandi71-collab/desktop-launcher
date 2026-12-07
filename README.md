@@ -1,6 +1,12 @@
 # Desktop Launcher
 
-Launcher Android desktop (v4.3.0) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.0.1) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.0.1
+- **Kaca lebih bening**: tint liquid glass diturunkan di semua panel & taskbar, lensa tepi lebih redup, wallpaper lebih terlihat (Buram / Seimbang / Jernih tetap bisa dipilih: tahan desktop → menu)
+- **Panel QS bisa discroll**: isi panel dibungkus scroll — di UI scale besar atau portrait, tile, slider kecerahan & volume, dan baterai semuanya bisa diakses (tidak ada lagi yang terpotong)
+- **Pintasan QS rapi di portrait**: 3 kolom di portrait, 4 kolom di landscape
+- **Taskbar rapi di semua DPI/skala**: semua chip (nav, cari, media, aplikasi, notif, baterai, gear, jam) kini seragam tingginya dan rata tengah vertikal — tidak ada lagi chip naik-turun di mode portrait dengan UI scale besar
 
 ## Baru di v4.3.1
 - Taskbar overlay tidak lagi kedip muncul-hilang (jendela overlay sendiri tidak dianggap launcher, perubahan ditunda 280 ms, bar tidak dibangun ulang tiap ganti app)

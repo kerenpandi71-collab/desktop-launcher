@@ -154,7 +154,7 @@ class MainActivity : Activity() {
     private lateinit var notifPanel: LinearLayout
     private lateinit var notifDate: TextView
     private lateinit var notifList: LinearLayout
-    private lateinit var qsPanel: LinearLayout
+    private lateinit var qsPanel: ScrollView
     private lateinit var qsBattery: TextView
     private lateinit var qsTime: TextView
     private lateinit var qsDate: TextView
@@ -409,7 +409,7 @@ class MainActivity : Activity() {
 
     private fun glass(v: View, tint: Int, radius: Number, stroke: Int = 0x24FFFFFF) {
         // glass clarity: 0 = frosted (more tint), 1 = balanced, 2 = clear liquid glass
-        val m = when (prefs.glassStrength) { 0 -> 1.18f; 2 -> 0.62f; else -> 0.86f }
+        val m = when (prefs.glassStrength) { 0 -> 1.02f; 2 -> 0.46f; else -> 0.64f }
         val a = (Color.alpha(tint) * m).roundToInt().coerceIn(0x30, 0xF5)
         val t = Color.argb(a, Color.red(tint), Color.green(tint), Color.blue(tint))
         val sheen = if (prefs.glassStrength == 2) 1.25f else 1f
@@ -515,7 +515,8 @@ class MainActivity : Activity() {
             it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
         }
         (qsPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dq(360), usableW - dq(16)); it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
+            it.width = min(dq(360), usableW - dq(16)); it.height = min(dq(640), max(dq(220), barTop - statusTop - u(24)))
+            it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
         }
         (calPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(320), usableW - dq(16)); it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
@@ -974,7 +975,7 @@ class MainActivity : Activity() {
         taskbar = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
+            gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
         }
@@ -1122,19 +1123,19 @@ class MainActivity : Activity() {
         }
         val sideW = if (centered) max(groupW(leftItems), groupW(rightItems)) else 0
 
-        val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.START or Gravity.BOTTOM; clipChildren = false }
+        val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
         leftItems.forEachIndexed { i, (v, wv) -> leftBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.BOTTOM; clipChildren = false }
+        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
         rightItems.forEachIndexed { i, (v, wv) -> rightBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
         if (centered) {
             row.addView(leftBox, lp(sideW, MATCH))
             row.addView(View(this), lp(0, 1, 1f))
-            row.addView(apps, lp(appsW, u(60)))
+            row.addView(apps, lp(appsW, barH))
             row.addView(View(this), lp(0, 1, 1f))
             row.addView(rightBox, lp(sideW, MATCH))
         } else {
             row.addView(leftBox, lp(WRAP, MATCH))
-            row.addView(apps, lp(appsW, u(60)).apply { leftMargin = gap })
+            row.addView(apps, lp(appsW, barH).apply { leftMargin = gap })
             row.addView(View(this), lp(0, 1, 1f))
             row.addView(rightBox, lp(WRAP, MATCH))
         }
@@ -1803,12 +1804,16 @@ class MainActivity : Activity() {
 
     private fun buildQs() {
         qsTiles.clear()
-        qsPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        qsPanel = ScrollView(this).apply {
             elevation = dq(12).toFloat()
-            setPadding(dq(18), dq(18), dq(18), dq(16))
+            clipToOutline = true
+            isFillViewport = true
             visibility = View.GONE
             isClickable = true
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dq(18), dq(18), dq(18), dq(16))
         }
         // header: time/date left, power + settings right (DeX)
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1820,7 +1825,7 @@ class MainActivity : Activity() {
         head.addView(tcol, lp(0, WRAP, 1f))
         head.addView(headBtn(R.drawable.ic_power, "Daya") { powerMenu() }, lp(dq(36), dq(36)))
         head.addView(headBtn(R.drawable.ic_settings, "Pengaturan") { closeAll(); openSettings(Settings.ACTION_SETTINGS) }, lp(dq(36), dq(36)).apply { leftMargin = dq(10) })
-        qsPanel.addView(head)
+        content.addView(head)
 
         // 4 x 2 round toggles
         // with Shizuku the connectivity tiles toggle directly; long-press always opens the settings page
@@ -1846,10 +1851,11 @@ class MainActivity : Activity() {
             qsTile("ff", R.drawable.ic_grid, "Jendela") { toggleFreeformSetting() },
             qsTile("sh", R.drawable.ic_settings, "Shizuku") { closeAll(); shizukuDialog() },
         )
-        for (r in 0 until 3) {
+        val cols = if (landscape) 4 else 3
+        for (r in 0 until 12 / cols) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (c in 0 until 4) row.addView(tiles[r * 4 + c], lp(0, WRAP, 1f))
-            qsPanel.addView(row, lp(MATCH, WRAP).apply { topMargin = dq(if (r == 0) 18 else 14) })
+            for (c in 0 until cols) row.addView(tiles[r * cols + c], lp(0, WRAP, 1f))
+            content.addView(row, lp(MATCH, WRAP).apply { topMargin = dq(if (r == 0) 18 else 14) })
         }
 
         brightness = SliderView(this, R.drawable.ic_sun).apply {
@@ -1865,12 +1871,13 @@ class MainActivity : Activity() {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, (v * maxV).toInt(), 0)
             }
         }
-        qsPanel.addView(View(this).apply { setBackgroundColor(0x1FFFFFFF) }, lp(MATCH, max(1, dq(1))).apply { topMargin = dq(16) })
-        qsPanel.addView(brightness, lp(MATCH, dq(38)).apply { topMargin = dq(14) })
-        qsPanel.addView(volume, lp(MATCH, dq(38)).apply { topMargin = dq(10) })
+        content.addView(View(this).apply { setBackgroundColor(0x1FFFFFFF) }, lp(MATCH, max(1, dq(1))).apply { topMargin = dq(16) })
+        content.addView(brightness, lp(MATCH, dq(38)).apply { topMargin = dq(14) })
+        content.addView(volume, lp(MATCH, dq(38)).apply { topMargin = dq(10) })
 
         qsBattery = text(12f, Ui.BAR_TEXT2, 1)
-        qsPanel.addView(qsBattery, lp(MATCH, WRAP).apply { topMargin = dq(14); leftMargin = dq(4) })
+        content.addView(qsBattery, lp(MATCH, WRAP).apply { topMargin = dq(14); leftMargin = dq(4) })
+        qsPanel.addView(content, ViewGroup.LayoutParams(MATCH, WRAP))
         root.addView(qsPanel, FrameLayout.LayoutParams(dq(360), WRAP, Gravity.BOTTOM or Gravity.END))
     }
 

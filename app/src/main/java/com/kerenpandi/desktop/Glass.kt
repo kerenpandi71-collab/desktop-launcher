@@ -45,12 +45,12 @@ object WallBlur {
         val small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(small)
         val p = Paint(Paint.FILTER_BITMAP_FLAG)
-        // vibrancy: +45% saturation, slight brightness lift (iOS-like material)
-        val cm = ColorMatrix().apply { setSaturation(1.6f) }
+        // vibrancy: +45% saturation, minimal brightness lift so the wallpaper stays visible
+        val cm = ColorMatrix().apply { setSaturation(1.5f) }
         cm.postConcat(ColorMatrix(floatArrayOf(
-            1.04f, 0f, 0f, 0f, 6f,
-            0f, 1.04f, 0f, 0f, 6f,
-            0f, 0f, 1.04f, 0f, 6f,
+            1.03f, 0f, 0f, 0f, 2f,
+            0f, 1.03f, 0f, 0f, 2f,
+            0f, 0f, 1.03f, 0f, 2f,
             0f, 0f, 0f, 1f, 0f)))
         p.colorFilter = ColorMatrixColorFilter(cm)
         if (d is BitmapDrawable && d.bitmap != null) {
@@ -192,14 +192,14 @@ class GlassDrawable(
             lensM.postScale(1.12f, 1.12f, b.exactCenterX(), b.exactCenterY())
             lensShader!!.setLocalMatrix(lensM)
             lp.shader = lensShader
-            lp.alpha = 235
+            lp.alpha = 175
             canvas.drawPath(ring, lp)
         }
         p.color = if (bmp != null) tint else Color.argb(max(Color.alpha(tint), 0xE6), Color.red(tint), Color.green(tint), Color.blue(tint))
         canvas.drawRoundRect(rf, radius, radius, p)
         if (bmp != null) {
             // lens catches extra light
-            p.color = 0x12FFFFFF
+            p.color = 0x0AFFFFFF
             canvas.drawPath(ring, p)
         }
         if (sheen > 0f) {
