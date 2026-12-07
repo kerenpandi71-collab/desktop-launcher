@@ -604,11 +604,13 @@ class MainActivity : Activity() {
         val icon = ImageView(this)
         if (sys != null) icon.setImageResource(sys.res) else icon.setImageBitmap(a!!.icon)
         box.addView(icon, lp(isz, isz))
-        box.addView(text(12f, Color.WHITE, 1).apply {
+        box.addView(text(11.5f, Color.WHITE, 1).apply {
             text = sys?.label ?: a!!.label
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+            maxLines = 2; minLines = 1
+            ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+            includeFontPadding = false
             setShadowLayer(dq(3).toFloat(), 0f, dq(1).toFloat(), 0xB3000000.toInt())
-        }, lp(MATCH, WRAP).apply { topMargin = dq(6) })
+        }, lp(MATCH, WRAP).apply { topMargin = dq(5) })
         box.contentDescription = sys?.label ?: a!!.label
         homeGrid.makeDraggable(box,
             onClick = { if (sys != null) runSys(sys) else launch(a!!, icon, false) },
@@ -738,10 +740,12 @@ class MainActivity : Activity() {
             val iv = ImageView(this@MainActivity).apply { tag = "i" }
             addView(iv, lp(iconSize, iconSize))
             pressScale(this, 0.86f, iv)
-            addView(dtext(15, 0xFFF4F6F9.toInt()).apply {
-                tag = "l"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+            addView(dtext(14, 0xFFF4F6F9.toInt()).apply {
+                tag = "l"; maxLines = 2; minLines = 1
+                ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+                includeFontPadding = false
                 setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
-            }, lp(MATCH, WRAP).apply { topMargin = u(10) })
+            }, lp(MATCH, WRAP).apply { topMargin = u(8) })
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
