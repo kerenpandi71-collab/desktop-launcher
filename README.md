@@ -1,6 +1,10 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.2.0) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.2.1) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.2.1
+- **Tanpa getaran**: semua haptic getar saat sentuh dihapus — diganti efek pantulan visual (spring bounce) saat ikon, tombol, dan panel disentuh
+- Ikon desktop kini ikut menyusut & memantul lembut saat ditekan (overshoot spring ala iOS)
 
 ## Baru di v5.2.0
 - **Fitur sembunyikan label ikon desktop**: tahan desktop → menu → "Sembunyikan label ikon" — ikon tampil bersih tanpa teks (bisa dinyalakan lagi kapan saja)

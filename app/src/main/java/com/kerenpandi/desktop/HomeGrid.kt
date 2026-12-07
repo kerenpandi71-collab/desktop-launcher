@@ -9,6 +9,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import kotlin.math.abs
@@ -160,7 +161,7 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
                         v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(100).start()
                     } else {
                         v.isPressed = true
-                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).setInterpolator(ease).start()
                         v.postDelayed(longRun, (ViewConfiguration.getLongPressTimeout() * 0.8f).toLong())
                     }
                 }
@@ -181,12 +182,12 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
                         dragging -> drop(v)
                         lifted && editMode -> settleEdit(v)
                         lifted -> { settle(v); onMenu(v) }
-                        !cancelled -> onClick()
+                        !cancelled -> { springBack(v); onClick() }
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(longRun); v.isPressed = false
-                    if (dragging) drop(v) else settle(v)
+                    if (dragging) drop(v) else springBack(v)
                 }
             }
             true
@@ -201,6 +202,12 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
     private fun settle(v: View) {
         v.elevation = 0f
         v.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(160).setInterpolator(ease).start()
+    }
+
+    /** bouncy release: overshoots slightly then settles, like iOS key pop */
+    private fun springBack(v: View) {
+        v.elevation = 0f
+        v.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(260).setInterpolator(OvershootInterpolator(2.2f)).start()
     }
 
     /** snap a resized widget box to whole cells */

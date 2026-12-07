@@ -54,7 +54,6 @@ import android.text.format.DateUtils
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -384,12 +383,12 @@ class MainActivity : Activity() {
         spring(v, DynamicAnimation.SCALE_Y, to, stiffness, damping)
     }
 
-    /** squishy press: quick sink, bouncy release, subtle iOS-style tick on touch-down */
+    /** squishy press: quick sink, bouncy overshoot release (no vibration) */
     private fun pressScale(v: View, to: Float = 0.92f, target: View = v) {
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { target.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); springScale(target, to, 1500f, 1f) }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> springScale(target, 1f, 420f, 0.42f)
+                MotionEvent.ACTION_DOWN -> springScale(target, to, 1500f, 1f)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> springScale(target, 1f, 360f, 0.32f)
             }
             false
         }
@@ -421,7 +420,11 @@ class MainActivity : Activity() {
         val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = rippleRadius.toFloat() }
         v.foreground = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, mask)
         v.isClickable = true
-        v.setOnClickListener { v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); action() }
+        v.setOnClickListener {
+            springScale(v, 0.95f, 2400f, 1f)
+            v.postDelayed({ springScale(v, 1f, 340f, 0.42f) }, 45)
+            action()
+        }
     }
 
     // ================= building =================
@@ -789,7 +792,7 @@ class MainActivity : Activity() {
                 if (state != RecyclerView.SCROLL_STATE_IDLE) return
                 val lm = rv.layoutManager as LinearLayoutManager
                 val p = lm.findFirstCompletelyVisibleItemPosition().takeIf { it >= 0 } ?: lm.findFirstVisibleItemPosition()
-                if (p >= 0 && p != curPage) { curPage = p; updateDots(); pager.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                if (p >= 0 && p != curPage) { curPage = p; updateDots() }
             }
         })
         drawer.addView(pager, flp(MATCH, MATCH))
