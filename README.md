@@ -2,6 +2,11 @@
 
 Launcher Android desktop (v4.3.0) dengan desain final: glass DeX style, landscape & portrait.
 
+## Baru di v4.3.1
+- Taskbar overlay tidak lagi kedip muncul-hilang (jendela overlay sendiri tidak dianggap launcher, perubahan ditunda 280 ms, bar tidak dibangun ulang tiap ganti app)
+- Tombol aplikasi di taskbar overlay membuka **drawer melayang langsung di atas app** (cari, grid ikon, tahan = buka di jendela, tombol home = buka launcher). Tahan tombol aplikasi = buka drawer launcher
+- Tombol sembunyikan / geser bawah bekerja dan statusnya diingat
+
 ## Baru di v4.3.0
 - **Liquid glass**: blur wallpaper lebih halus (box blur 3 lapis + vibrancy), kilau specular di tepi atas, rim refraksi bergradasi, bayangan mengikuti sudut membulat
 - **Kejernihan kaca**: Buram / Seimbang / Jernih (tahan desktop → menu)
