@@ -21,8 +21,11 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -421,18 +424,42 @@ class MainActivity : Activity() {
     private fun attachGlass(panel: View, radius: Int, tint: Int = 0xFF141B24.toInt()) {
         val g = LiquidGlassView(this).apply {
             cornerRadius = radius.toFloat()
-            blurAmount = 0.085f
-            saturation = 135f
+            blurAmount = 0.06f
+            saturation = 108f
             aberrationIntensity = 1.5f
             displacementScale = 36f
             elasticity = 0f
             enablePressEffect = false
             enableShadow = false
-            setGlassTint(tint, if (prefs.glassStrength == 2) 0.2f else 0.32f)
+            setGlassTint(tint, if (prefs.glassStrength == 2) 0.16f else 0.24f)
+            // panels float over the wallpaper, which is not part of the view hierarchy:
+            // feed the pre-blurred wallpaper as the backdrop instead of the (empty) view capture
+            setCustomBackdropCapture { rect ->
+                wallpaperBackdrop(this, rect.width().toInt(), rect.height().toInt())
+            }
             visibility = View.GONE
         }
         root.addView(g, max(0, root.indexOfChild(panel)), flp(MATCH, MATCH))
         glassLayers[panel] = g
+    }
+
+    /** cover-fit sample of the blurred wallpaper for the screen area covered by v */
+    private fun wallpaperBackdrop(v: View, w: Int, h: Int): Bitmap {
+        val bw = w.coerceAtLeast(1); val bh = h.coerceAtLeast(1)
+        val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val src = WallBlur.bitmap?.takeIf { !it.isRecycled }
+        if (src == null) { out.eraseColor(0xE6141B24.toInt()); return out }
+        val c = Canvas(out)
+        val loc = IntArray(2); v.getLocationOnScreen(loc)
+        val dm = v.resources.displayMetrics
+        val sw = v.rootView.width.takeIf { it > 0 } ?: dm.widthPixels
+        val sh = v.rootView.height.takeIf { it > 0 } ?: dm.heightPixels
+        val scale = max(sw / src.width.toFloat(), sh / src.height.toFloat())
+        val ox = (sw - src.width * scale) / 2f - loc[0]
+        val oy = (sh - src.height * scale) / 2f - loc[1]
+        val m = Matrix(); m.setScale(scale, scale); m.postTranslate(ox, oy)
+        c.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
     }
 
     /** keep the glass layer's frame identical to its panel's */

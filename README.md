@@ -1,6 +1,11 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.1.0) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.1.1) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.1.1
+- **Glass fork kini benar-benar terlihat**: panel memakai backdrop wallpaper blur (custom backdrop capture) — sebelumnya capture view kosong sehingga panel tampil sebagai kotak gelap polos
+- **Bentuk ikon Sistem diperbaiki**: mask ikon adaptif kini diambil persis seperti render sistem (bounds ikon + `getIconMask()` otomatis terskalakan) — sebelumnya mapping manual salah skala sehingga ikon tampil kotak penuh
+- Bentuk ikon Sistem tanpa gloss/rim tambahan, murni bentuk bawaan HP (API 33+, ikon non-adaptif jatuh ke squircle)
 
 ## Baru di v5.1.0
 - **Liquid glass dari [Liquid-Glass-Android](https://github.com/kerenpandi71-collab/Liquid-Glass-Android)**: panel drawer, notifikasi, QS, kalender & media kini memakai library glass sungguhan (SDF refraction, blur backdrop, chromatic aberration, adaptive tint) — dimodulkan langsung ke repo

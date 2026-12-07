@@ -13,7 +13,6 @@ import android.graphics.LinearGradient
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Matrix
 import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
@@ -59,24 +58,21 @@ object IconShaper {
         else -> squirclePath(size)
     }
 
-    /** the device's own adaptive-icon mask (API 33+), scaled into the rendered icon canvas */
+    /** the device's own adaptive-icon mask (API 33+); getIconMask() scales itself to the set bounds */
     private fun systemMask(d: Drawable, size: Int): Path? {
         if (Build.VERSION.SDK_INT < 33 || d !is AdaptiveIconDrawable) return null
-        val mask = Path(d.iconMask ?: return null)
-        val overhang = size / 6
-        val s = (size + 2 * overhang) / 108f
-        val mtx = Matrix()
-        mtx.setScale(s, s)
-        mtx.postTranslate(-overhang.toFloat(), -overhang.toFloat())
-        mask.transform(mtx)
-        return mask
+        d.setBounds(0, 0, size, size)
+        return Path(d.iconMask ?: return null)
     }
 
     fun shape(d: Drawable, size: Int, shape: Int = 0): Bitmap {
+        val sysMask = if (shape == 4) systemMask(d, size) else null
+        val o = size / 6
         val content = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(content)
-        if (d is AdaptiveIconDrawable) {
-            val o = size / 6
+        if (d is AdaptiveIconDrawable && sysMask != null) {
+            d.draw(c)
+        } else if (d is AdaptiveIconDrawable) {
             val bg = d.background
             if (bg != null) { bg.setBounds(-o, -o, size + o, size + o); bg.draw(c) } else c.drawColor(Color.WHITE)
             d.foreground?.let { it.setBounds(-o, -o, size + o, size + o); it.draw(c) }
@@ -97,7 +93,6 @@ object IconShaper {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val oc = Canvas(out)
         val fs = size.toFloat()
-        val sysMask = systemMask(d, size)
         val mask = sysMask ?: maskPath(shape, fs)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         oc.drawPath(mask, paint)
