@@ -530,7 +530,7 @@ class MainActivity : Activity() {
         root.addView(scrim, flp(MATCH, MATCH))
 
         buildDrawer(w, h, statusTop + dq(16), barTop)
-        attachGlass(drawer, u(32), 0xFF18212C)
+        attachGlass(drawer, u(32), 0xFF18212C.toInt())
         buildNotifPanel()
         buildQs()
         buildCalendarPanel()
