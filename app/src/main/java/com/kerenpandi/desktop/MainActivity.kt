@@ -719,7 +719,10 @@ class MainActivity : Activity() {
                     val cell = row.getChildAt(c) as LinearLayout
                     val item = drawerItems.getOrNull(position * perPage + i)
                     i++
-                    cell.animate().cancel(); cell.alpha = 1f; cell.translationY = 0f; cell.scaleX = 1f; cell.scaleY = 1f
+                    // cheap rebinding: only touch animation state when a stagger actually left residue
+                    if (cell.alpha != 1f || cell.translationY != 0f || cell.scaleX != 1f || cell.scaleY != 1f) {
+                        cell.animate().cancel(); cell.alpha = 1f; cell.translationY = 0f; cell.scaleX = 1f; cell.scaleY = 1f
+                    }
                     if (item == null) { cell.visibility = View.INVISIBLE; cell.setOnClickListener(null); cell.setOnLongClickListener(null); continue }
                     cell.visibility = View.VISIBLE
                     val iv = cell.findViewWithTag<ImageView>("i")
@@ -763,17 +766,13 @@ class MainActivity : Activity() {
             overScrollMode = View.OVER_SCROLL_NEVER
             isHorizontalScrollBarEnabled = false
             itemAnimator = null
-            setItemViewCacheSize(3)
+            setItemViewCacheSize(4)
             setHasFixedSize(true)
             recycledViewPool.setMaxRecycledViews(0, 12)
         }
         PagerSnapHelper().attachToRecyclerView(pager)
         pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
-                // rasterise visible pages once while swiping; drop the layers when idle
-                for (i in 0 until rv.childCount) {
-                    rv.getChildAt(i).setLayerType(if (state == RecyclerView.SCROLL_STATE_IDLE) View.LAYER_TYPE_NONE else View.LAYER_TYPE_HARDWARE, null)
-                }
                 if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
                     // stop the stagger-in animations so they don't fight the swipe
                     for (i in 0 until rv.childCount) {
@@ -997,9 +996,10 @@ class MainActivity : Activity() {
 
     // ---------- taskbar (reference: floating glass chips) ----------
 
-    /** taskbar segment: transparent — the whole bar shares one glass pill */
+    /** taskbar segment: transparent inside the portrait dock; own glass chip in landscape */
     private fun chip(): FrameLayout = FrameLayout(this).apply {
         clipChildren = false
+        if (landscape) glass(this, 0x7A1C2530, u(16), 0x2EFFFFFF)
     }
 
     private fun buildTaskbar(usableW: Int, barH: Int, barBottom: Int) {
@@ -1009,11 +1009,13 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            // one unified glass dock (DeX / macOS style) instead of separate chips
-            setPadding(u(12), 0, u(12), 0)
-            glass(this, 0x7A1C2530, dq(24), 0x2EFFFFFF)
+            if (!landscape) {
+                // portrait: one unified glass dock (DeX / macOS style) instead of separate chips
+                setPadding(u(12), 0, u(12), 0)
+                glass(this, 0x7A1C2530, dq(24), 0x2EFFFFFF)
+            }
         }
-        fun divider() = View(this@MainActivity).apply { setBackgroundColor(0x26FFFFFF) }
+        fun divider() = View(this@MainActivity).apply { setBackgroundColor(0x33FFFFFF) }
 
         // nav: ≡ ○ ‹
         val nav = chip()
@@ -1133,13 +1135,13 @@ class MainActivity : Activity() {
         val timeTextW = max(trayTime.paint.measureText(timeSample), trayDate.paint.measureText(dateSample)).toInt() + u(4)
         val timeW = u(14) + timeTextW + u(6) + u(36) + u(6)
         val battW = u(12) + u(26) + u(5) + trayBattery.paint.measureText("100%").toInt() + u(14)
-        val avail = usableW - u(60) - u(40)
+        val avail = usableW - u(60) - (if (landscape) u(20) else u(40))
         val gap = u(8)
         val leftItems = mutableListOf<Pair<View, Int>>(nav to u(127), searchChip to u(50), media to u(300))
         val rightItems = mutableListOf<Pair<View, Int>>(notif to u(50), battery to battW, gear to u(50), time to timeW)
         val appsW = u(64)
         fun groupW(l: List<Pair<View, Int>>) = if (l.isEmpty()) 0 else l.sumOf { it.second } + gap * (l.size - 1)
-        fun plainW() = groupW(leftItems) + groupW(rightItems) + appsW + 4 * gap + 2
+        fun plainW() = groupW(leftItems) + groupW(rightItems) + appsW + (if (landscape) 2 * gap else 4 * gap + 2)
         val drops = listOf<() -> Unit>(
             { leftItems.removeAll { it.first === media } },
             { leftItems.removeAll { it.first === searchChip } },
@@ -1147,23 +1149,40 @@ class MainActivity : Activity() {
             { rightItems.removeAll { it.first === battery } },
             { trayDate.visibility = View.GONE; rightItems.replaceAll { if (it.first === time) time to (timeW - timeTextW + trayTime.paint.measureText(timeSample).toInt() + u(4)) else it } },
         )
-        for (d in drops) { if (plainW() <= avail) break; d() }
-        if (plainW() > avail) {
+        var centered = false
+        if (landscape) {
+            fun centeredW() = 2 * max(groupW(leftItems), groupW(rightItems)) + appsW + 2 * gap
+            centered = true
+            for (d in drops) { if (centeredW() <= avail) break; d() }
+            if (centeredW() > avail) centered = false
+        } else {
+            for (d in drops) { if (plainW() <= avail) break; d() }
+        }
+        if (!centered && plainW() > avail) {
             // last resort: compact nav (home + back) so the bar never overlaps
             leftItems.replaceAll { if (it.first === nav) nav to u(80) else it }
             if (navRow.childCount == 3) navRow.removeViewAt(0)
         }
+        val sideW = if (centered) max(groupW(leftItems), groupW(rightItems)) else 0
 
         val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
         leftItems.forEachIndexed { i, (v, wv) -> leftBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
+        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = (if (landscape) Gravity.END else Gravity.CENTER_VERTICAL) or Gravity.CENTER_VERTICAL; clipChildren = false }
         rightItems.forEachIndexed { i, (v, wv) -> rightBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-        row.addView(leftBox, lp(WRAP, MATCH))
-        row.addView(divider(), lp(1, u(26)).apply { leftMargin = gap; rightMargin = gap })
-        row.addView(apps, lp(appsW, barH))
-        row.addView(divider(), lp(1, u(26)).apply { leftMargin = gap; rightMargin = gap })
-        row.addView(rightBox, lp(WRAP, MATCH))
-        taskbar.addView(row, flp(WRAP, u(60), Gravity.BOTTOM))
+        if (centered) {
+            row.addView(leftBox, lp(sideW, MATCH))
+            row.addView(View(this), lp(0, 1, 1f))
+            row.addView(apps, lp(appsW, barH))
+            row.addView(View(this), lp(0, 1, 1f))
+            row.addView(rightBox, lp(sideW, MATCH))
+        } else {
+            row.addView(leftBox, lp(WRAP, MATCH))
+            if (!landscape) row.addView(divider(), lp(1, u(24)).apply { leftMargin = gap; rightMargin = gap })
+            row.addView(apps, lp(appsW, barH).apply { if (landscape) leftMargin = gap })
+            if (!landscape) row.addView(divider(), lp(1, u(24)).apply { leftMargin = gap; rightMargin = gap })
+            row.addView(rightBox, lp(WRAP, MATCH))
+        }
+        taskbar.addView(row, if (landscape) flp(MATCH, u(60), Gravity.BOTTOM) else flp(WRAP, u(60), Gravity.BOTTOM))
 
         var downY = 0f
         row.setOnTouchListener { _, e ->
@@ -1173,9 +1192,15 @@ class MainActivity : Activity() {
             }
             true
         }
-        root.addView(taskbar, flp(WRAP, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            leftMargin = insetL + u(24); rightMargin = insetR + u(24); bottomMargin = barBottom
-        })
+        if (landscape) {
+            root.addView(taskbar, flp(MATCH, u(60), Gravity.BOTTOM).apply {
+                leftMargin = insetL + u(30); rightMargin = insetR + u(30); bottomMargin = barBottom
+            })
+        } else {
+            root.addView(taskbar, flp(WRAP, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                leftMargin = insetL + u(24); rightMargin = insetR + u(24); bottomMargin = barBottom
+            })
+        }
         taskbar.elevation = u(10).toFloat()
     }
 
