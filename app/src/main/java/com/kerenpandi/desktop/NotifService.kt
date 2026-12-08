@@ -21,6 +21,9 @@ class NotifService : NotificationListenerService() {
 
         fun enabled(ctx: Context) = NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
 
+        /** true once the system has bound this listener (re-bound needed after update / reboot / process death) */
+        fun connected() = instance != null
+
         fun isMedia(n: Notification) = n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
 
         fun visible(sbn: StatusBarNotification): Boolean {

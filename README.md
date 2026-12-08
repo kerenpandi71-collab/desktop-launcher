@@ -1,6 +1,10 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.3.0) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.3.1) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.3.1
+- **Fix notifikasi tidak kedetek**: kalau layanan notifikasi launcher terputus oleh sistem (sering terjadi setelah update APK atau HP di-restart), launcher kini otomatis minta sistem menyambung ulang (rebind); panel notifikasi juga menampilkan kartu "Sambungkan ulang" dengan tombol manual
+- **Chip media di dock auto-hide saat idle**: saat tidak ada musik/video yang diputar, chip media di taskbar menghilang — dock lebih bersih; muncul otomatis begitu ada sesi media
 
 ## Baru di v5.3.0
 - **Skala UI dipisah per orientasi**: atur ukuran UI Portrait dan Landscape secara independen (menu tahan desktop → Ukuran UI)

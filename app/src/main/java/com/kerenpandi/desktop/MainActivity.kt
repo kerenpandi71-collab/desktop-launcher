@@ -45,6 +45,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.RecognizerIntent
 import android.text.Editable
@@ -197,6 +198,8 @@ class MainActivity : Activity() {
     private var msm: MediaSessionManager? = null
     private var controller: MediaController? = null
     private var mediaListening = false
+    private var mediaChip: FrameLayout? = null
+    private var lastRebind = 0L
     private val mediaCb = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = updateMedia()
         override fun onPlaybackStateChanged(state: PlaybackState?) = updateMedia()
@@ -252,7 +255,7 @@ class MainActivity : Activity() {
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleBuild() }
         setupTorch()
         registerReceivers()
-        NotifService.listener = { refreshNotifications(); if (!mediaListening || controller == null) setupMedia() }
+        NotifService.listener = { refreshNotifications(); ensureNotifConnected(); if (!mediaListening || controller == null) setupMedia() }
         NotifService.onPosted = { showHeadsUp(it) }
         loadApps()
         loadBlur()
@@ -262,6 +265,17 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applySystemBars()
+    }
+
+    /** some ROMs unbind the listener after an APK update / reboot — ask the system to re-bind */
+    private fun ensureNotifConnected() {
+        if (!NotifService.enabled(this) || NotifService.connected()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRebind < 30_000) return
+        lastRebind = now
+        main.postDelayed({
+            runCatching { NotificationListenerService.requestRebind(ComponentName(this, NotifService::class.java)) }
+        }, 1500)
     }
 
     /** hide the status bar (swipe from the top shows it temporarily) */
@@ -291,6 +305,7 @@ class MainActivity : Activity() {
         updateClock()
         applySystemBars()
         refreshNotifications()
+        ensureNotifConnected()
         setupMedia()
         if (Sh.granted() && !getSharedPreferences("desktop", MODE_PRIVATE).getBoolean("sh_auto", false)) shizukuAutoGrant(false)
         if (WallBlur.bitmap == null && Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) loadBlur()
@@ -1060,6 +1075,7 @@ class MainActivity : Activity() {
 
         // media player
         val media = chip()
+        mediaChip = media
         val mrow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u(14), 0, u(12), 0) }
         mediaArt = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xFF3A4654.toInt(), 6) }
         roundClip(mediaArt, u(6).toFloat())
@@ -1362,6 +1378,8 @@ class MainActivity : Activity() {
         val c = controller
         val md = c?.metadata
         val playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+        // auto-hide the dock media chip while idle (no active session) so the taskbar stays clean
+        mediaChip?.visibility = if (c == null || md == null) View.GONE else View.VISIBLE
         mediaViews.forEach { v ->
             if (c == null || md == null) {
                 v.title.text = "Tidak ada media"
@@ -1579,6 +1597,14 @@ class MainActivity : Activity() {
         if (!NotifService.enabled(this)) {
             notifList.addView(infoCard("Izinkan akses notifikasi", "Supaya notifikasi, balasan cepat dan media player berfungsi seperti notifikasi sistem.", "Izinkan") {
                 if (Sh.granted()) shizukuAutoGrant(true) else openIntent(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            })
+            return
+        }
+        if (!NotifService.connected()) {
+            notifList.addView(infoCard("Sambungkan ulang notifikasi", "Layanan notifikasi launcher terputus (biasanya setelah update aplikasi atau HP di-restart). Ketuk untuk menyambungkan ulang.", "Sambungkan ulang") {
+                runCatching { NotificationListenerService.requestRebind(ComponentName(this@MainActivity, NotifService::class.java)) }
+                toast("Menyambungkan ulang notifikasi...")
+                main.postDelayed({ refreshNotifications() }, 2500)
             })
             return
         }
