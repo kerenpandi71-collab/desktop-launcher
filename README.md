@@ -1,6 +1,9 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.2.2) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.2.3) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.2.3
+- **Taskbar dock compact di tengah**: pill glass tidak lagi melar full-width — lebarnya mengikuti isi dan dipusatkan di bawah (gaya dock macOS / DeX), isi terkemas rapat dengan pemisah tipis di kiri-kanan tombol apps
 
 ## Baru di v5.2.2
 - **Taskbar digabung jadi satu dock glass utuh** (gaya DeX / macOS): bukan chip terpisah lagi — satu pill kaca full-width dengan sudut membulat dan pemisah tipis di kiri-kanan tombol apps, lebih rapi di semua DPI/skala
