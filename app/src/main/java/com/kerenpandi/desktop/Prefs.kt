@@ -31,6 +31,9 @@ class Prefs(ctx: Context) {
     var desktopLabelsHidden: Boolean
         get() = bool("desk_labels_hidden", false)
         set(v) = setBool("desk_labels_hidden", v)
+    var heroClock: Boolean
+        get() = bool("hero_clock", true)
+        set(v) = setBool("hero_clock", v)
 
     var iconShape: Int
         get() = sp.getInt("icon_shape", 0)
@@ -41,6 +44,12 @@ class Prefs(ctx: Context) {
     var uiScale: Float
         get() = sp.getFloat("ui_scale", 1f)
         set(v) = sp.edit().putFloat("ui_scale", v).apply()
+    var uiScalePortrait: Float
+        get() = sp.getFloat("ui_scale_p", sp.getFloat("ui_scale", 1f))
+        set(v) = sp.edit().putFloat("ui_scale_p", v).apply()
+    var uiScaleLandscape: Float
+        get() = sp.getFloat("ui_scale_l", sp.getFloat("ui_scale", 1f))
+        set(v) = sp.edit().putFloat("ui_scale_l", v).apply()
     var sortDesc: Boolean
         get() = bool("sort_desc", false)
         set(v) = setBool("sort_desc", v)

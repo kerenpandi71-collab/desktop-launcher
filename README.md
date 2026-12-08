@@ -1,6 +1,11 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.2.4) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.3.0) dengan desain final: glass DeX style, landscape & portrait.
+
+## Baru di v5.3.0
+- **Skala UI dipisah per orientasi**: atur ukuran UI Portrait dan Landscape secara independen (menu tahan desktop → Ukuran UI)
+- **Sentuhan futuristik di portrait saja** (landscape tetap seperti yang sudah nyaman): rim highlight biru neon di panel glass (dock, drawer, search pill), page dots neon, dan **jam hero** — jam besar bergaya tipografi + tanggal + garis aksen neon di atas desktop (bisa dimatikan lewat menu)
+- Konsep visual: [docs/ui-concept-futuristic.png](docs/ui-concept-futuristic.png)
 
 ## Baru di v5.2.4
 - **Landscape balik ke taskbar chip terpisah** seperti sebelumnya (glass per chip, full-width, apps di tengah); portrait tetap dock pill compact

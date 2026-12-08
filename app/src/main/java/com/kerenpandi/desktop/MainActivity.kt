@@ -148,6 +148,8 @@ class MainActivity : Activity() {
     private lateinit var homeGrid: HomeGrid
 
     private lateinit var scrim: View
+    private var heroTime: TextView? = null
+    private var heroDate: TextView? = null
     private lateinit var drawer: FrameLayout
     private lateinit var search: EditText
 
@@ -438,7 +440,7 @@ class MainActivity : Activity() {
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return@Runnable
-        val sig = "$w x $h $statusTop $navBottom $insetL $insetR ${resources.displayMetrics.densityDpi} ${prefs.uiScale}"
+        val sig = "$w x $h $statusTop $navBottom $insetL $insetR ${resources.displayMetrics.densityDpi} ${if (w >= h) prefs.uiScaleLandscape else prefs.uiScalePortrait}"
         if (sig == lastSig && built) return@Runnable
         lastSig = sig
         rebuild()
@@ -451,7 +453,7 @@ class MainActivity : Activity() {
         // UI follows the phone DPI: 1 design px = 0.75dp (x user scale).
         // Only cap it when the screen is physically too small to fit the layout.
         val d = resources.displayMetrics.density
-        k = d * 0.75f * prefs.uiScale
+        k = d * 0.75f * (if (landscape) prefs.uiScaleLandscape else prefs.uiScalePortrait)
         val drawerOpen = built && drawer.visibility == View.VISIBLE
         root.removeAllViews()
         mediaViews.clear()
@@ -502,6 +504,27 @@ class MainActivity : Activity() {
             setOnClickListener { closeAll() }
         }
         root.addView(scrim, flp(MATCH, MATCH))
+
+        // portrait-only hero clock: big typographic time + date with a neon accent line
+        heroTime = null; heroDate = null
+        if (!landscape && prefs.heroClock) {
+            val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            val ht = text(56f, Color.WHITE, 1).apply {
+                text = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(this@MainActivity)) "HH:mm" else "h:mm", Locale.getDefault()).format(Date())
+                setShadowLayer(dq(6).toFloat(), 0f, dq(2).toFloat(), 0x66000000)
+            }
+            heroTime = ht
+            hero.addView(ht, lp(WRAP, WRAP))
+            val hd = text(15f, 0xFFC9D6EA.toInt(), 1).apply {
+                text = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date())
+            }
+            heroDate = hd
+            hero.addView(hd, lp(WRAP, WRAP).apply { topMargin = dq(2) })
+            hero.addView(View(this).apply { background = rounded(0xE67FB0FF.toInt(), 3) },
+                lp(dq(64), max(2, dq(4))).apply { topMargin = dq(10) })
+            tap(hero, dq(12)) { toggleCalendar() }
+            root.addView(hero, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + dq(18) })
+        }
 
         buildDrawer(w, h, statusTop + dq(16), barTop)
         buildNotifPanel()
@@ -756,7 +779,7 @@ class MainActivity : Activity() {
             elevation = u(12).toFloat()
             clipChildren = true
         }
-        glass(drawer, 0x6B18212C, u(32), 0x33FFFFFF)
+        glass(drawer, 0x6B18212C, u(32), if (landscape) 0x33FFFFFF else 0x387FB0FF)
         roundClip(drawer, u(32).toFloat())
 
         pageAdapter = PageAdapter()
@@ -801,7 +824,7 @@ class MainActivity : Activity() {
 
         // floating search pill
         val sp = FrameLayout(this).apply { elevation = u(8).toFloat() }
-        glass(sp, 0x8A1E2833.toInt(), u(32), 0x33FFFFFF)
+        glass(sp, 0x8A1E2833.toInt(), u(32), if (landscape) 0x33FFFFFF else 0x387FB0FF)
         sp.addView(iconView(R.drawable.ic_search, 0xFFE6EBF0.toInt()), flp(u(24), u(24), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = u(26) })
         search = EditText(this).apply {
             hint = "Cari aplikasi"
@@ -871,7 +894,7 @@ class MainActivity : Activity() {
         for (i in 0 until n) {
             val d = dots.getChildAt(i)
             val on = i == curPage
-            d.background = rounded(if (on) 0xF2FFFFFF.toInt() else 0x59FFFFFF, 6)
+            d.background = rounded(if (on) (if (landscape) 0xF2FFFFFF.toInt() else 0xF27FB0FF.toInt()) else 0x59FFFFFF, 6)
             (d.layoutParams as LinearLayout.LayoutParams).width = u(if (on) 22 else 8)
             d.requestLayout()
             d.setOnClickListener { pager.smoothScrollToPosition(i); curPage = i; updateDots() }
@@ -1012,7 +1035,7 @@ class MainActivity : Activity() {
             if (!landscape) {
                 // portrait: one unified glass dock (DeX / macOS style) instead of separate chips
                 setPadding(u(12), 0, u(12), 0)
-                glass(this, 0x7A1C2530, dq(24), 0x2EFFFFFF)
+                glass(this, 0x7A1C2530, dq(24), 0x387FB0FF)
             }
         }
         fun divider() = View(this@MainActivity).apply { setBackgroundColor(0x33FFFFFF) }
@@ -2292,12 +2315,13 @@ class MainActivity : Activity() {
         popupAt(x, y, 0, listOf(
             "Atur posisi ikon & widget" to { enterEditMode() },
             "Tambah widget (${if (landscape) "landscape" else "portrait"})" to { pickWidget() },
-            "Ukuran UI (${(prefs.uiScale * 100).roundToInt()}%)" to { pickUiScale() },
+            "Ukuran UI ${if (landscape) "Landscape" else "Portrait"} (${((if (landscape) prefs.uiScaleLandscape else prefs.uiScalePortrait) * 100).roundToInt()}%)" to { pickUiScale() },
             "Ganti wallpaper" to { pickWallpaper() },
             "Efek kaca (blur wallpaper)" to { enableGlass() },
             "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
             (if (prefs.desktopLabelsHidden) "Tampilkan label ikon" else "Sembunyikan label ikon") to { closeAll(); prefs.desktopLabelsHidden = !prefs.desktopLabelsHidden; renderHome() },
+            (if (prefs.heroClock) "Sembunyikan jam besar" else "Tampilkan jam besar") to { closeAll(); prefs.heroClock = !prefs.heroClock; lastSig = ""; scheduleBuild() },
             (if (prefs.hideStatusBar) "Tampilkan status bar" else "Sembunyikan status bar") to { prefs.hideStatusBar = !prefs.hideStatusBar; applySystemBars() },
             (if (prefs.headsUp) "Matikan pop-up notifikasi" else "Nyalakan pop-up notifikasi") to { prefs.headsUp = !prefs.headsUp },
             "Shizuku${if (Sh.granted()) " ✓" else ""}" to { shizukuDialog() },
@@ -2328,10 +2352,14 @@ class MainActivity : Activity() {
     private fun pickUiScale() {
         val opts = floatArrayOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f)
         val labels = opts.map { "${(it * 100).roundToInt()}%" + if (it == 1.0f) " (ikut DPI)" else "" }.toTypedArray()
-        val cur = opts.indexOfFirst { abs(it - prefs.uiScale) < 0.01f }
+        val scale = if (landscape) prefs.uiScaleLandscape else prefs.uiScalePortrait
+        val cur = opts.indexOfFirst { abs(it - scale) < 0.01f }
         AlertDialog.Builder(this, dialogTheme())
-            .setTitle("Ukuran UI")
-            .setSingleChoiceItems(labels, cur) { d, i -> prefs.uiScale = opts[i]; d.dismiss(); lastSig = ""; scheduleBuild() }
+            .setTitle("Ukuran UI — ${if (landscape) "Landscape" else "Portrait"}")
+            .setSingleChoiceItems(labels, cur) { d, i ->
+                if (landscape) prefs.uiScaleLandscape = opts[i] else prefs.uiScalePortrait = opts[i]
+                d.dismiss(); lastSig = ""; scheduleBuild()
+            }
             .setNegativeButton("Batal", null)
             .show()
     }
@@ -2637,6 +2665,8 @@ class MainActivity : Activity() {
         trayTime.text = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", loc).format(now)
         trayDate.text = SimpleDateFormat("EEE, M/d", loc).format(now)
         notifDate.text = SimpleDateFormat("EEEE, d MMMM", loc).format(now)
+        heroTime?.text = trayTime.text
+        heroDate?.text = SimpleDateFormat("EEEE, d MMMM", loc).format(now)
     }
 
     private fun updateBattery() {

@@ -11,8 +11,8 @@ android {
         applicationId = "com.kerenpandi.desktop"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "5.2.4"
+        versionCode = 23
+        versionName = "5.3.0"
     }
 
     buildTypes {
