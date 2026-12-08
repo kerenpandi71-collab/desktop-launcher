@@ -1,6 +1,12 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.3.1) dengan desain final: glass DeX style, landscape & portrait.
+Launcher Android desktop (v5.4.0) khusus landscape dengan desain glass DeX style.
+
+## Baru di v5.4.0
+- **Mode portrait dihapus total — launcher kini landscape-only**: layar selalu mengunci orientasi landscape (mengikuti arah putar HP), seluruh cabang kode portrait dibersihkan dari launcher
+- **Ukuran UI disatukan kembali** jadi satu setelan (menu tahan desktop → Ukuran UI) karena tinggal satu orientasi
+- Jam besar (hero clock) portrait-only ikut dihapus — jam kini di taskbar & panel notifikasi
+- Ikon & widget desktop kini tersimpan satu set (mengikuti layout landscape yang sudah ada — tidak berubah)
 
 ## Baru di v5.3.1
 - **Fix notifikasi tidak kedetek**: kalau layanan notifikasi launcher terputus oleh sistem (sering terjadi setelah update APK atau HP di-restart), launcher kini otomatis minta sistem menyambung ulang (rebind); panel notifikasi juga menampilkan kartu "Sambungkan ulang" dengan tombol manual

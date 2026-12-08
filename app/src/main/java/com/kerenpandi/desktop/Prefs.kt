@@ -31,9 +31,6 @@ class Prefs(ctx: Context) {
     var desktopLabelsHidden: Boolean
         get() = bool("desk_labels_hidden", false)
         set(v) = setBool("desk_labels_hidden", v)
-    var heroClock: Boolean
-        get() = bool("hero_clock", true)
-        set(v) = setBool("hero_clock", v)
 
     var iconShape: Int
         get() = sp.getInt("icon_shape", 0)
@@ -44,17 +41,11 @@ class Prefs(ctx: Context) {
     var uiScale: Float
         get() = sp.getFloat("ui_scale", 1f)
         set(v) = sp.edit().putFloat("ui_scale", v).apply()
-    var uiScalePortrait: Float
-        get() = sp.getFloat("ui_scale_p", sp.getFloat("ui_scale", 1f))
-        set(v) = sp.edit().putFloat("ui_scale_p", v).apply()
-    var uiScaleLandscape: Float
-        get() = sp.getFloat("ui_scale_l", sp.getFloat("ui_scale", 1f))
-        set(v) = sp.edit().putFloat("ui_scale_l", v).apply()
     var sortDesc: Boolean
         get() = bool("sort_desc", false)
         set(v) = setBool("sort_desc", v)
 
-    // ---------- desktop icons + widgets, stored separately for portrait / landscape ----------
+    // ---------- desktop icons + widgets (landscape-only since v5.4.0; keys kept for continuity) ----------
 
     private fun migrate() {
         if (bool("split_v5", false)) return
@@ -65,14 +56,14 @@ class Prefs(ctx: Context) {
             .putBoolean("split_v5", true).apply()
     }
 
-    fun desktop(land: Boolean): List<String> { migrate(); return get(if (land) "desktop_l" else "desktop_p") }
-    fun setDesktop(land: Boolean, v: List<String>) { migrate(); put(if (land) "desktop_l" else "desktop_p", v.distinct()) }
-    fun widgets(land: Boolean): List<String> { migrate(); return get(if (land) "widgets_l" else "widgets_p") }
-    fun setWidgets(land: Boolean, v: List<String>) { migrate(); put(if (land) "widgets_l" else "widgets_p", v.distinct()) }
+    fun desktop(): List<String> { migrate(); return get("desktop_l") }
+    fun setDesktop(v: List<String>) { migrate(); put("desktop_l", v.distinct()) }
+    fun widgets(): List<String> { migrate(); return get("widgets_l") }
+    fun setWidgets(v: List<String>) { migrate(); put("widgets_l", v.distinct()) }
 
-    /** cell positions per orientation: id -> [cx, cy, sx, sy] */
-    fun positions(land: Boolean): MutableMap<String, IntArray> {
-        val raw = sp.getString(if (land) "pos_l" else "pos_p", "") ?: ""
+    /** cell positions: id -> [cx, cy, sx, sy] */
+    fun positions(): MutableMap<String, IntArray> {
+        val raw = sp.getString("pos_l", "") ?: ""
         val m = LinkedHashMap<String, IntArray>()
         raw.split(";").forEach { e ->
             val i = e.lastIndexOf('=')
@@ -82,8 +73,8 @@ class Prefs(ctx: Context) {
         }
         return m
     }
-    fun savePositions(land: Boolean, m: Map<String, IntArray>) {
-        sp.edit().putString(if (land) "pos_l" else "pos_p", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).commit()
+    fun savePositions(m: Map<String, IntArray>) {
+        sp.edit().putString("pos_l", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).commit()
     }
 
     fun getSeeded5() = bool("seeded_v4", false)
