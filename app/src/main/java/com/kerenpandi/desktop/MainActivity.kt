@@ -801,15 +801,15 @@ class MainActivity : Activity() {
                     }
                     var i = 0
                     while (i < libCats.size) {
-                        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false }
+                        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; clipChildren = false }
                         repeat(2) { c ->
                             val idx = i + c
                             val box: View = if (idx < libCats.size) libBox(libCats[idx].first, libCats[idx].second)
                                            else View(this@MainActivity)
-                            row.addView(box, lp(0, WRAP, 1f).apply { if (c > 0) leftMargin = u(12) })
+                            row.addView(box, lp(WRAP, WRAP).apply { if (c > 0) leftMargin = u(20) })
                         }
                         i += 2
-                        list.addView(row, lp(MATCH, WRAP).apply { topMargin = if (list.childCount > 0) u(12) else 0 })
+                        list.addView(row, lp(MATCH, WRAP).apply { topMargin = if (list.childCount > 0) u(18) else 0 })
                     }
                 }
                 is FrameLayout -> {
@@ -837,18 +837,26 @@ class MainActivity : Activity() {
         }
     }
 
-    /** iOS App Library category box: glassy 2x2 icon cluster, label underneath */
-    private fun libBox(title: String, list: List<Any>): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        clipChildren = false
+    /** iOS App Library category box: frosted square filled with 2x2 icons, label underneath */
+    private fun libBox(title: String, list: List<Any>): LinearLayout {
+        val w = root.width
+        val bw = if (w > 0) ((w - insetL - insetR) * 0.25f).toInt().coerceAtMost(u(260)) else u(190)
+        val pad = (bw * 0.075f).toInt()
+        val gap = (bw * 0.045f).toInt()
+        val isz = (bw - 2 * pad - gap) / 2
+        val rad = bw * 0.225f
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+        }
         val box = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(u(10), u(10), u(10), u(10))
-            background = ripple(0x2EFFFFFF, 24, rippleColor = 0x33FFFFFF)
             clipChildren = false
-            val grid = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
+            setPadding(pad, pad, pad, pad)
+            glass(this, 0x66202B36, rad, 0x33FFFFFF)
+            roundClip(this, rad)
             val show = list.take(4)
             for (r in 0 until 2) {
                 val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -860,17 +868,20 @@ class MainActivity : Activity() {
                         is SysApp -> iv.setImageResource(item.res)
                         else -> iv.visibility = View.INVISIBLE
                     }
-                    row.addView(iv, lp(u(28), u(28)).apply { setMargins(u(5), u(5), u(5), u(5)) })
+                    row.addView(iv, lp(isz, isz).apply {
+                        if (c > 0) leftMargin = gap
+                        if (r > 0) topMargin = gap
+                    })
                 }
-                grid.addView(row)
+                addView(row)
             }
-            addView(grid, lp(WRAP, WRAP))
         }
-        addView(box, lp(WRAP, WRAP))
-        addView(text(12.5f, 0xFFE8EDF4.toInt(), 2).apply {
+        outer.addView(box, lp(bw, bw))
+        outer.addView(text(12f, 0xF2FFFFFF.toInt(), 1).apply {
             text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-        }, lp(WRAP, WRAP).apply { topMargin = u(6) })
-        setOnClickListener { openLibPanel(title, list) }
+        }, lp(WRAP, WRAP).apply { topMargin = u(7) })
+        outer.setOnClickListener { openLibPanel(title, list) }
+        return outer
     }
 
     private fun buildDrawer(w: Int, h: Int, pill2Top: Int, barTop: Int) {

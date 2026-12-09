@@ -1,6 +1,9 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.5.3) — landscape DeX style klasik, potret ala iPhone (app berhalaman + App Library).
+Launcher Android desktop (v5.5.4) — landscape DeX style klasik, potret ala iPhone (app berhalaman + App Library).
+
+## Baru di v5.5.4
+- **App Library makin mirip iOS asli**: kotak kategori persegi seragam (~25% lebar layar) berisi 4 ikon besar yang mengisi kotak, latar frosted glass (blur wallpaper), sudut membulat lebat, grid rata tengah dengan jarak antar kotak pas
 
 ## Baru di v5.5.3
 - **Kotak kategori App Library diperkecil**: ikon grid 2x2 lebih kecil, padding dan margin kotak dirapatkan agar proporsinya mirip iOS
