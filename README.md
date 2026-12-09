@@ -1,6 +1,12 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.4.1) dengan desain glass DeX style — tampilan sama di potret & landscape.
+Launcher Android desktop (v5.5.0) ala iPhone — app langsung di desktop berhalaman + App Library, desain glass DeX style.
+
+## Baru di v5.5.0
+- **UI ala iPhone — tanpa drawer**: semua aplikasi kini berhalaman langsung di desktop (geser kiri/kanan), tidak perlu membuka drawer lagi
+- **App Library** di halaman paling kanan: kotak kategori otomatis ala iOS (Usulan, Game, Sosial & Pesan, Musik & Audio, Browser, dll.) berisi 4 ikon mini per kotak — ketuk kotak untuk membuka daftar lengkap kategorinya
+- Halaman pertama tetap area widget & ikon pilihan (bebas disusun); aplikasi lain otomatis mengisi halaman berikutnya, aplikasi baru langsung muncul sendiri
+- Tombol grid di taskbar sekarang membuka App Library; geser ke atas di desktop juga membukanya; pencarian tetap ada di pill bawah
 
 ## Baru di v5.4.1
 - **Mode potret kembali, tampilannya sama persis dengan landscape**: layar boleh diputar bebas lagi, launcher selalu memakai layout yang sama (chip taskbar terpisah, row full-width, apps di tengah) yang menyesuaikan diri dengan lebar layar — bukan dock pill lama
