@@ -142,6 +142,7 @@ class MainActivity : Activity() {
     /** dp-equivalent that follows phone DPI *and* the user's UI scale */
     private fun dq(v: Number): Int = max(1, (v.toFloat() * k / 0.75f).roundToInt())
     private val accelerate = PathInterpolator(0.3f, 0f, 1f, 1f)
+    private val emphasized = PathInterpolator(0.2f, 0f, 0f, 1f)
     private fun TextView.px(design: Number) {
         val minPx = 9f * resources.displayMetrics.scaledDensity
         setTextSize(TypedValue.COMPLEX_UNIT_PX, max(design.toFloat() * k, minPx))
@@ -149,6 +150,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private var built = false
+    private var landscape = true
     private lateinit var homeGrid: HomeGrid
 
     private lateinit var scrim: View
@@ -468,10 +470,12 @@ class MainActivity : Activity() {
     private fun rebuild() {
         val w = root.width
         val h = root.height
+        landscape = w >= h
         // UI follows the phone DPI: 1 design px = 0.75dp (x user scale).
         // Only cap it when the screen is physically too small to fit the layout.
         val d = resources.displayMetrics.density
         k = d * 0.75f * prefs.uiScale
+        val drawerOpen = built && landscape && drawer.visibility == View.VISIBLE
         root.removeAllViews()
         mediaViews.clear()
         huView = null
@@ -484,12 +488,20 @@ class MainActivity : Activity() {
         refreshNotifications()
         updateMedia()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
+        if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
     }
 
     private fun buildUi(w: Int, h: Int) {
         val left = insetL
         val right = insetR
         val usableW = w - left - right
+
+        // landscape keeps the classic free-form desktop; portrait uses the iOS paged home
+        if (landscape) {
+            val homeTouch = View(this)
+            root.addView(homeTouch, flp(MATCH, MATCH))
+            setupHomeGestures(homeTouch)
+        }
 
         val barH = u(50)
         val barBottom = navBottom + u(10)
@@ -506,6 +518,7 @@ class MainActivity : Activity() {
             setGrid(cols, rows, gW / cols, gH / rows)
             onChanged = { saveHomePositions() }
         }
+        if (landscape) root.addView(homeGrid, flp(WRAP, WRAP).apply { leftMargin = left + dq(8) + (gW - gW / cols * cols) / 2; topMargin = gTop })
 
         // scrim (no darkening, like the reference) closes panels on outside tap
         scrim = View(this).apply {
@@ -666,6 +679,22 @@ class MainActivity : Activity() {
         renderHome()
     }
 
+    private fun setupHomeGestures(v: View) {
+        val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); exitEditMode(); return true }
+            override fun onLongPress(e: MotionEvent) { homeMenu(e.x.toInt(), e.y.toInt()) }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (abs(velocityY) > abs(velocityX)) {
+                    if (velocityY < -1200) { openDrawer(false); return true }
+                    if (velocityY > 1500) { expandNotifications(); return true }
+                }
+                return false
+            }
+        })
+        v.setOnTouchListener { _, e -> gd.onTouchEvent(e) }
+    }
+
     // ---------- home pages: iOS style — apps directly on the desktop, App Library at the end ----------
 
     private var drawerItems: List<Any> = emptyList()   // search results (SysApp or AppInfo)
@@ -724,12 +753,13 @@ class MainActivity : Activity() {
     }
 
     private inner class PageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private val flat get() = searching || landscape
         override fun getItemCount(): Int = when {
-            searching -> max(1, (drawerItems.size + perPage - 1) / perPage)
+            flat -> max(1, (drawerItems.size + perPage - 1) / perPage)
             else -> 2 + (homeApps.size + perPage - 1) / perPage
         }
         override fun getItemViewType(position: Int): Int = when {
-            searching -> TYPE_APPS
+            flat -> TYPE_APPS
             position == 0 -> TYPE_HOME
             position == itemCount - 1 -> TYPE_LIB
             else -> TYPE_APPS
@@ -790,8 +820,8 @@ class MainActivity : Activity() {
                 }
                 else -> {
                     val page = h.itemView as LinearLayout
-                    val items = if (searching) drawerItems else homeApps
-                    val base = if (searching) position else position - 1
+                    val items = if (flat) drawerItems else homeApps
+                    val base = if (flat) position else position - 1
                     var i = 0
                     for (r in 0 until page.childCount) {
                         val row = page.getChildAt(r) as LinearLayout
@@ -838,8 +868,18 @@ class MainActivity : Activity() {
     }
 
     private fun buildDrawer(w: Int, h: Int, pill2Top: Int, barTop: Int) {
-        // iOS home surface: full-screen transparent pager — apps live directly on the wallpaper
-        drawer = FrameLayout(this).apply { clipChildren = true; clipToPadding = false }
+        // portrait: iOS home surface — full-screen transparent pager, apps directly on the wallpaper
+        // landscape: classic glass drawer panel, opened by swipe up / apps button
+        drawer = FrameLayout(this).apply {
+            clipChildren = true; clipToPadding = false
+            if (landscape) {
+                visibility = View.GONE
+                isClickable = true
+                elevation = u(12).toFloat()
+                glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
+                roundClip(this, u(32).toFloat())
+            }
+        }
 
         pageAdapter = PageAdapter()
         pager = RecyclerView(this).apply {
@@ -852,22 +892,24 @@ class MainActivity : Activity() {
             setHasFixedSize(true)
             recycledViewPool.setMaxRecycledViews(0, 12)
             clipToPadding = false
-            setPadding(0, statusTop, 0, 0)
+            if (!landscape) setPadding(0, statusTop, 0, 0)
         }
         PagerSnapHelper().attachToRecyclerView(pager)
-        val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); exitEditMode(); return true }
-            override fun onLongPress(e: MotionEvent) { homeMenu(e.x.toInt(), e.y.toInt()) }
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (abs(velocityY) > abs(velocityX)) {
-                    if (velocityY < -1200) { openLibrary(); return true }
-                    if (velocityY > 1500) { expandNotifications(); return true }
+        if (!landscape) {
+            val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent) = true
+                override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); exitEditMode(); return true }
+                override fun onLongPress(e: MotionEvent) { homeMenu(e.x.toInt(), e.y.toInt()) }
+                override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                    if (abs(velocityY) > abs(velocityX)) {
+                        if (velocityY < -1200) { openLibrary(); return true }
+                        if (velocityY > 1500) { expandNotifications(); return true }
+                    }
+                    return false
                 }
-                return false
-            }
-        })
-        pager.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
+            })
+            pager.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
+        }
         pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
                 if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
@@ -911,7 +953,7 @@ class MainActivity : Activity() {
             setPadding(u(66), 0, u(70), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ ->
-                (if (searching) drawerItems else homeApps).firstNotNullOfOrNull { it as? AppInfo }?.let { launch(it, null, false) }
+                (if (searching || landscape) drawerItems else homeApps).firstNotNullOfOrNull { it as? AppInfo }?.let { launch(it, null, false) }
                 true
             }
             addTextChangedListener(object : TextWatcher {
@@ -925,28 +967,44 @@ class MainActivity : Activity() {
         tap(more, u(20)) { drawerMenu(more) }
         sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
 
-        root.addView(drawer, flp(MATCH, MATCH))
+        if (landscape) root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        else root.addView(drawer, flp(MATCH, MATCH))
         drawer.addView(sp, flp(100, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(32) })
+        drawerTop = if (landscape) (if (h - statusTop < u(900)) statusTop + u(18) else pill2Top) else statusTop
         drawerBarTop = barTop
         curPage = 0
         pager.scrollToPosition(0)
         layoutDrawer()
     }
 
+    private var drawerTop = 0
     private var drawerBarTop = 0
 
     private fun layoutDrawer() {
         val w = root.width - insetL - insetR
         val h = root.height
-        (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = MATCH; it.height = MATCH; drawer.layoutParams = it }
         val sp = drawer.getChildAt(2)
         val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
-        (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), w - u(40)); it.bottomMargin = bottomEdge; sp.layoutParams = it }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = bottomEdge + u(80); dots.layoutParams = it }
-        // pager stops above the dots + search pill
-        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = bottomEdge + u(136); pager.layoutParams = it }
-        val gridH = h - statusTop - bottomEdge - u(136) - u(18)
-        val cols = ((w - u(24)) / u(136)).coerceIn(4, 8)
+        val dh: Int
+        val dw: Int
+        if (landscape) {
+            dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
+            dh = max(u(260), h - drawerTop - bottomEdge)
+            (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomEdge; drawer.layoutParams = it }
+            (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32); sp.layoutParams = it }
+            (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
+            (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
+        } else {
+            dw = w
+            dh = h
+            (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = MATCH; it.height = MATCH; drawer.layoutParams = it }
+            (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), w - u(40)); it.bottomMargin = bottomEdge; sp.layoutParams = it }
+            (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = bottomEdge + u(80); dots.layoutParams = it }
+            // pager stops above the dots + search pill
+            (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = bottomEdge + u(136); pager.layoutParams = it }
+        }
+        val gridH = if (landscape) dh - u(136) - u(18) else h - statusTop - bottomEdge - u(136) - u(18)
+        val cols = ((dw - u(24)) / u(136)).coerceIn(4, 8)
         val rows = (gridH / u(150)).coerceIn(2, 6)
         if (cols != pageCols || rows != pageRows) {
             pageCols = cols; pageRows = rows
@@ -980,8 +1038,9 @@ class MainActivity : Activity() {
         val q = search.text.toString().trim().lowercase()
         val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
         searching = q.isNotEmpty()
-        if (searching) {
-            drawerItems = sysApps.filter { it.label.lowercase().contains(q) } +
+        if (searching || landscape) {
+            drawerItems = if (q.isEmpty()) sysApps + sorted
+            else sysApps.filter { it.label.lowercase().contains(q) } +
                 sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
             homeApps = emptyList()
             libCats = emptyList()
@@ -1604,7 +1663,7 @@ class MainActivity : Activity() {
     private fun toggleMediaPanel() {
         if (!NotifService.enabled(this)) { openMediaApp(); return }
         if (mediaPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
+        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
         refreshSessions()
         showPanel(mediaPanel)
     }
@@ -2211,7 +2270,7 @@ class MainActivity : Activity() {
     private fun toggleCalendar() {
         if (!built) return
         if (calPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(mediaPanel)
+        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(mediaPanel)
         calMonth.timeInMillis = System.currentTimeMillis()
         renderCalendar()
         showPanel(calPanel)
@@ -2344,6 +2403,25 @@ class MainActivity : Activity() {
         scrim.visibility = View.VISIBLE
     }
 
+    /** cascade the icons of the current page in (only ~20-40 views, cheap on G85) */
+    private fun staggerDrawer() {
+        val page = pager.findViewHolderForAdapterPosition(curPage)?.itemView as? LinearLayout ?: return
+        var n = 0
+        for (r in 0 until page.childCount) {
+            val row = page.getChildAt(r) as? LinearLayout ?: continue
+            for (c in 0 until row.childCount) {
+                val v = row.getChildAt(c)
+                if (v.visibility != View.VISIBLE) continue
+                v.animate().cancel()
+                v.alpha = 0f; v.translationY = u(22).toFloat(); v.scaleX = 0.92f; v.scaleY = 0.92f
+                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setStartDelay((40 + min(n, 24) * 10).toLong()).setDuration(260)
+                    .setInterpolator(emphasized).start()
+                n++
+            }
+        }
+    }
+
     private fun hidePanel(v: View) {
         if (v.visibility != View.VISIBLE) return
         v.animate().cancel()
@@ -2357,6 +2435,11 @@ class MainActivity : Activity() {
         if (!built) return
         if (taskbar.visibility != View.VISIBLE) setTaskbarHidden(false)
         hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
+        if (landscape && drawer.visibility != View.VISIBLE) {
+            filterDrawer()
+            showPanel(drawer)
+            pager.post { staggerDrawer() }
+        }
         if (focusSearch) {
             search.requestFocus()
             search.post { getSystemService(InputMethodManager::class.java)?.showSoftInput(search, InputMethodManager.SHOW_IMPLICIT) }
@@ -2374,13 +2457,14 @@ class MainActivity : Activity() {
 
     private fun toggleDrawer() {
         if (!built) return
+        if (landscape) { if (drawer.visibility == View.VISIBLE) closeAll() else openDrawer(false); return }
         if (searching) { search.setText(""); pager.smoothScrollToPosition(0); return }
         openLibrary()
     }
 
     private fun toggleNotif() {
         if (notifPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
+        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         updateClock()
         showPanel(notifPanel)
         refreshNotifications()
@@ -2388,7 +2472,7 @@ class MainActivity : Activity() {
 
     private fun toggleQs() {
         if (qsPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); hidePanel(notifPanel); hidePanel(calPanel); hidePanel(mediaPanel)
+        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(notifPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         refreshQs()
         showPanel(qsPanel)
     }
@@ -2398,6 +2482,7 @@ class MainActivity : Activity() {
         hideKeyboard()
         homeGrid.endEdit()
         if (search.text.isNotEmpty()) search.setText("")
+        if (landscape) hidePanel(drawer)
         hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel); hidePanel(libPanel)
         notifPanel.translationY = 0f
         scrim.visibility = View.GONE
