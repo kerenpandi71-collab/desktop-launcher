@@ -845,7 +845,7 @@ class MainActivity : Activity() {
         val box = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(u(14), u(14), u(14), u(14))
+            setPadding(u(10), u(10), u(10), u(10))
             background = ripple(0x2EFFFFFF, 24, rippleColor = 0x33FFFFFF)
             clipChildren = false
             val grid = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
@@ -860,7 +860,7 @@ class MainActivity : Activity() {
                         is SysApp -> iv.setImageResource(item.res)
                         else -> iv.visibility = View.INVISIBLE
                     }
-                    row.addView(iv, lp(u(34), u(34)).apply { setMargins(u(7), u(7), u(7), u(7)) })
+                    row.addView(iv, lp(u(28), u(28)).apply { setMargins(u(5), u(5), u(5), u(5)) })
                 }
                 grid.addView(row)
             }
@@ -869,7 +869,7 @@ class MainActivity : Activity() {
         addView(box, lp(WRAP, WRAP))
         addView(text(12.5f, 0xFFE8EDF4.toInt(), 2).apply {
             text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-        }, lp(WRAP, WRAP).apply { topMargin = u(8) })
+        }, lp(WRAP, WRAP).apply { topMargin = u(6) })
         setOnClickListener { openLibPanel(title, list) }
     }
 
