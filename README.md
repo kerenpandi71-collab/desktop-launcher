@@ -1,6 +1,10 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.4.0) khusus landscape dengan desain glass DeX style.
+Launcher Android desktop (v5.4.1) dengan desain glass DeX style — tampilan sama di potret & landscape.
+
+## Baru di v5.4.1
+- **Mode potret kembali, tampilannya sama persis dengan landscape**: layar boleh diputar bebas lagi, launcher selalu memakai layout yang sama (chip taskbar terpisah, row full-width, apps di tengah) yang menyesuaikan diri dengan lebar layar — bukan dock pill lama
+- Satu setelan Ukuran UI untuk semua orientasi; ikon, widget & posisinya tetap satu set yang sama saat diputar
 
 ## Baru di v5.4.0
 - **Mode portrait dihapus total — launcher kini landscape-only**: layar selalu mengunci orientasi landscape (mengikuti arah putar HP), seluruh cabang kode portrait dibersihkan dari launcher
