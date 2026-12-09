@@ -1129,12 +1129,14 @@ class MainActivity : Activity() {
         if (!::libPanel.isInitialized || !built) return
         libTitle.text = title
         libList.removeAllViews()
-        list.chunked(pageCols.coerceAtLeast(1)).forEach { chunk ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            repeat(pageCols.coerceAtLeast(1)) { c ->
-                val cell = appCell(u(56)).apply { setPadding(u(4), u(8), u(4), u(8)) }
+        val cols = (pageCols + 1).coerceIn(5, 6)
+        list.chunked(cols).forEach { chunk ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            repeat(cols) { c ->
+                val cell = appCell(u(44)).apply { setPadding(u(2), u(6), u(2), u(6)) }
                 bindAppCell(cell, chunk.getOrNull(c))
-                row.addView(cell, lp(0, WRAP, 1f))
+                (cell.findViewWithTag("l") as? TextView)?.textSize = 12f
+                row.addView(cell, lp(0, WRAP, 1f).apply { if (c > 0) leftMargin = u(6) })
             }
             libList.addView(row, lp(MATCH, WRAP))
         }
@@ -1787,9 +1789,9 @@ class MainActivity : Activity() {
             isClickable = true
         }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dq(6), 0, dq(2), 0) }
-        libTitle = text(22f, Ui.TEXT, 2)
+        libTitle = text(18f, Ui.TEXT, 2)
         head.addView(libTitle, lp(0, WRAP, 1f))
-        head.addView(text(14f, Ui.BLUE, 1).apply {
+        head.addView(text(13f, Ui.BLUE, 1).apply {
             text = "Tutup"
             setPadding(dq(12), dq(8), dq(12), dq(8))
             background = ripple(Color.TRANSPARENT, 14)
