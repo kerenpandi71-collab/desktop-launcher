@@ -708,6 +708,7 @@ class MainActivity : Activity() {
     private lateinit var pager: RecyclerView
     private lateinit var pageAdapter: PageAdapter
     private lateinit var dots: LinearLayout
+    private lateinit var searchPill: FrameLayout
 
     private fun appCell(iconSize: Int): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -772,7 +773,7 @@ class MainActivity : Activity() {
                     isVerticalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_NEVER
                     layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
-                    addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(u(16), u(10), u(16), u(18)) }, FrameLayout.LayoutParams(MATCH, WRAP))
+                    addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(u(16), u(88), u(16), u(18)) }, FrameLayout.LayoutParams(MATCH, WRAP))
                 }
                 else -> LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -836,34 +837,39 @@ class MainActivity : Activity() {
         }
     }
 
-    /** iOS App Library category box: label + 2x2 mini icons, tap to expand */
+    /** iOS App Library category box: glassy 2x2 icon cluster, label underneath */
     private fun libBox(title: String, list: List<Any>): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        setPadding(u(14), u(14), u(14), u(14))
-        background = ripple(0x2EFFFFFF, 24, rippleColor = 0x33FFFFFF)
+        gravity = Gravity.CENTER_HORIZONTAL
         clipChildren = false
-        addView(text(12.5f, 0xFFE8EDF4.toInt(), 2).apply {
-            text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-        }, lp(WRAP, WRAP))
-        val grid = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
-        val show = list.take(4)
-        for (r in 0 until 2) {
-            val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            for (c in 0 until 2) {
-                val item = show.getOrNull(r * 2 + c)
-                val iv = ImageView(this@MainActivity)
-                when (item) {
-                    is AppInfo -> iv.setImageBitmap(item.icon)
-                    is SysApp -> iv.setImageResource(item.res)
-                    else -> iv.visibility = View.INVISIBLE
+        val box = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(u(14), u(14), u(14), u(14))
+            background = ripple(0x2EFFFFFF, 24, rippleColor = 0x33FFFFFF)
+            clipChildren = false
+            val grid = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
+            val show = list.take(4)
+            for (r in 0 until 2) {
+                val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                for (c in 0 until 2) {
+                    val item = show.getOrNull(r * 2 + c)
+                    val iv = ImageView(this@MainActivity)
+                    when (item) {
+                        is AppInfo -> iv.setImageBitmap(item.icon)
+                        is SysApp -> iv.setImageResource(item.res)
+                        else -> iv.visibility = View.INVISIBLE
+                    }
+                    row.addView(iv, lp(u(34), u(34)).apply { setMargins(u(7), u(7), u(7), u(7)) })
                 }
-                row.addView(iv, lp(u(34), u(34)).apply { setMargins(u(7), u(7), u(7), u(7)) })
+                grid.addView(row)
             }
-            grid.addView(row)
+            addView(grid, lp(WRAP, WRAP))
         }
-        addView(grid, lp(WRAP, WRAP).apply { topMargin = u(10) })
-        if (list.size > 4) addView(text(11f, 0x99FFFFFF.toInt(), 1).apply { text = "+${list.size - 4}" }, lp(WRAP, WRAP).apply { topMargin = u(6) })
+        addView(box, lp(WRAP, WRAP))
+        addView(text(12.5f, 0xFFE8EDF4.toInt(), 2).apply {
+            text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+        }, lp(WRAP, WRAP).apply { topMargin = u(8) })
         setOnClickListener { openLibPanel(title, list) }
     }
 
@@ -966,6 +972,7 @@ class MainActivity : Activity() {
         val more = iconView(R.drawable.ic_more, 0xFFE6EBF0.toInt()).apply { setPadding(u(8), u(8), u(8), u(8)) }
         tap(more, u(20)) { drawerMenu(more) }
         sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
+        searchPill = sp
 
         if (landscape) root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         else root.addView(drawer, flp(MATCH, MATCH))
@@ -1012,6 +1019,7 @@ class MainActivity : Activity() {
             pageAdapter.notifyDataSetChanged()
             curPage = 0; pager.scrollToPosition(0); updateDots()
         }
+        positionSearchPill()
     }
 
     private fun updateDots() {
@@ -1031,6 +1039,26 @@ class MainActivity : Activity() {
             d.setOnClickListener { pager.smoothScrollToPosition(i); curPage = i; updateDots() }
         }
         dots.visibility = if (n > 1) View.VISIBLE else View.INVISIBLE
+        positionSearchPill()
+    }
+
+    /** search pill floats to the top while the App Library page is showing (portrait) */
+    private fun positionSearchPill() {
+        if (!::searchPill.isInitialized || !built || landscape) return
+        val bottomEdge = max(root.height - drawerBarTop + u(23), imeBottom + u(12))
+        val onLib = !searching && pageAdapter.itemCount > 1 && curPage == pageAdapter.itemCount - 1
+        (searchPill.layoutParams as FrameLayout.LayoutParams).let {
+            if (onLib) {
+                it.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                it.topMargin = statusTop + u(10)
+                it.bottomMargin = 0
+            } else {
+                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                it.topMargin = 0
+                it.bottomMargin = bottomEdge
+            }
+            searchPill.layoutParams = it
+        }
     }
 
     private fun filterDrawer() {
@@ -1055,11 +1083,13 @@ class MainActivity : Activity() {
         updateDots()
     }
 
-    /** iOS App Library: Siri-style suggestions + auto categories */
+    /** iOS App Library: Siri-style suggestions, recently installed + auto categories */
     private fun buildLib(): List<Pair<String, List<Any>>> {
         val groups = LinkedHashMap<String, MutableList<Any>>()
         val recent = prefs.recents.mapNotNull { k -> apps.firstOrNull { it.key == k } }.take(4)
         if (recent.isNotEmpty()) groups["Usulan"] = ArrayList<Any>(recent)
+        val fresh = apps.sortedByDescending { a -> runCatching { packageManager.getPackageInfo(a.pkg, 0).firstInstallTime }.getOrDefault(0L) }.take(6)
+        if (fresh.isNotEmpty()) groups["Baru Ditambahkan"] = ArrayList<Any>(fresh)
         (sysApps + apps).forEach { groups.getOrPut(catOf(it)) { mutableListOf() }.add(it) }
         return groups.map { it.key to it.value.toList() }
     }
