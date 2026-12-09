@@ -17,7 +17,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -110,10 +109,6 @@ class MainActivity : Activity() {
     private val REQ_CONFIG = 42
     private val REQ_STORAGE = 43
 
-    private val TYPE_HOME = 1
-    private val TYPE_APPS = 2
-    private val TYPE_LIB = 3
-
     private val sysApps = listOf(
         SysApp("mirroring", "Mirroring", R.drawable.sys_mirroring),
         SysApp("audio", "Audio", R.drawable.sys_audio),
@@ -150,15 +145,11 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private var built = false
-    private var landscape = true
     private lateinit var homeGrid: HomeGrid
 
     private lateinit var scrim: View
     private lateinit var drawer: FrameLayout
     private lateinit var search: EditText
-    private lateinit var libPanel: LinearLayout
-    private lateinit var libTitle: TextView
-    private lateinit var libList: LinearLayout
 
     private lateinit var notifPanel: LinearLayout
     private lateinit var notifDate: TextView
@@ -470,12 +461,11 @@ class MainActivity : Activity() {
     private fun rebuild() {
         val w = root.width
         val h = root.height
-        landscape = w >= h
         // UI follows the phone DPI: 1 design px = 0.75dp (x user scale).
         // Only cap it when the screen is physically too small to fit the layout.
         val d = resources.displayMetrics.density
         k = d * 0.75f * prefs.uiScale
-        val drawerOpen = built && landscape && drawer.visibility == View.VISIBLE
+        val drawerOpen = built && drawer.visibility == View.VISIBLE
         root.removeAllViews()
         mediaViews.clear()
         huView = null
@@ -496,12 +486,9 @@ class MainActivity : Activity() {
         val right = insetR
         val usableW = w - left - right
 
-        // landscape keeps the classic free-form desktop; portrait uses the iOS paged home
-        if (landscape) {
-            val homeTouch = View(this)
-            root.addView(homeTouch, flp(MATCH, MATCH))
-            setupHomeGestures(homeTouch)
-        }
+        val homeTouch = View(this)
+        root.addView(homeTouch, flp(MATCH, MATCH))
+        setupHomeGestures(homeTouch)
 
         val barH = u(50)
         val barBottom = navBottom + u(10)
@@ -518,7 +505,7 @@ class MainActivity : Activity() {
             setGrid(cols, rows, gW / cols, gH / rows)
             onChanged = { saveHomePositions() }
         }
-        if (landscape) root.addView(homeGrid, flp(WRAP, WRAP).apply { leftMargin = left + dq(8) + (gW - gW / cols * cols) / 2; topMargin = gTop })
+        root.addView(homeGrid, flp(WRAP, WRAP).apply { leftMargin = left + dq(8) + (gW - gW / cols * cols) / 2; topMargin = gTop })
 
         // scrim (no darkening, like the reference) closes panels on outside tap
         scrim = View(this).apply {
@@ -533,12 +520,10 @@ class MainActivity : Activity() {
         buildQs()
         buildCalendarPanel()
         buildMediaPanel()
-        buildLibPanel()
         glass(notifPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
         glass(qsPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
         glass(calPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
         glass(mediaPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(libPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
         val panelBottom = h - barTop + u(14)
         panelBottomPx = panelBottom
         (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
@@ -554,10 +539,6 @@ class MainActivity : Activity() {
         }
         (mediaPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(340), usableW - dq(16)); it.bottomMargin = panelBottom; it.leftMargin = left + u(30)
-        }
-        (libPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dq(560), usableW - dq(16)); it.height = min(dq(640), max(dq(220), barTop - statusTop - u(24)))
-            it.bottomMargin = panelBottom; it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         }
         buildTaskbar(usableW, barH, barBottom)
         buildHandle()
@@ -695,12 +676,9 @@ class MainActivity : Activity() {
         v.setOnTouchListener { _, e -> gd.onTouchEvent(e) }
     }
 
-    // ---------- home pages: iOS style — apps directly on the desktop, App Library at the end ----------
+    // ---------- app drawer pages ----------
 
     private var drawerItems: List<Any> = emptyList()   // search results (SysApp or AppInfo)
-    private var homeApps: List<Any> = emptyList()      // auto app pages (alphabetical, minus desktop-pinned)
-    private var libCats: List<Pair<String, List<Any>>> = emptyList()
-    private var searching = false
     private var pageCols = 4
     private var pageRows = 4
     private val perPage get() = pageCols * pageRows
@@ -708,7 +686,6 @@ class MainActivity : Activity() {
     private lateinit var pager: RecyclerView
     private lateinit var pageAdapter: PageAdapter
     private lateinit var dots: LinearLayout
-    private lateinit var searchPill: FrameLayout
 
     private fun appCell(iconSize: Int): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -754,148 +731,46 @@ class MainActivity : Activity() {
     }
 
     private inner class PageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        private val flat get() = searching || landscape
-        override fun getItemCount(): Int = when {
-            flat -> max(1, (drawerItems.size + perPage - 1) / perPage)
-            else -> 2 + (homeApps.size + perPage - 1) / perPage
-        }
-        override fun getItemViewType(position: Int): Int = when {
-            flat -> TYPE_APPS
-            position == 0 -> TYPE_HOME
-            position == itemCount - 1 -> TYPE_LIB
-            else -> TYPE_APPS
-        }
+        override fun getItemCount(): Int = max(1, (drawerItems.size + perPage - 1) / perPage)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            val v: View = when (viewType) {
-                TYPE_HOME -> FrameLayout(this@MainActivity).apply { layoutParams = RecyclerView.LayoutParams(MATCH, MATCH) }
-                TYPE_LIB -> ScrollView(this@MainActivity).apply {
-                    isVerticalScrollBarEnabled = false
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                    layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
-                    addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(u(16), u(88), u(16), u(18)) }, FrameLayout.LayoutParams(MATCH, WRAP))
+            val v: View = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(u(12), u(18), u(12), 0)
+                val isz = u(62)
+                for (r in 0 until pageRows) {
+                    val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (c in 0 until pageCols) row.addView(appCell(isz).apply { setPadding(u(4), u(6), u(4), u(6)) }, lp(0, MATCH, 1f))
+                    addView(row, lp(MATCH, 0, 1f))
                 }
-                else -> LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(u(12), u(18), u(12), 0)
-                    val isz = u(62)
-                    for (r in 0 until pageRows) {
-                        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                        for (c in 0 until pageCols) row.addView(appCell(isz).apply { setPadding(u(4), u(6), u(4), u(6)) }, lp(0, MATCH, 1f))
-                        addView(row, lp(MATCH, 0, 1f))
-                    }
-                    layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
-                }
+                layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
             }
             return object : RecyclerView.ViewHolder(v) {}
         }
 
         override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
-            when (h.itemView) {
-                is ScrollView -> {
-                    val list = (h.itemView as ScrollView).getChildAt(0) as LinearLayout
-                    list.removeAllViews()
-                    if (libCats.isEmpty()) {
-                        list.addView(text(14f, Ui.TEXT2, 1).apply { text = "Tidak ada aplikasi"; gravity = Gravity.CENTER; setPadding(0, dq(60), 0, dq(60)) }, lp(MATCH, WRAP))
-                        return
-                    }
-                    var i = 0
-                    while (i < libCats.size) {
-                        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; clipChildren = false }
-                        repeat(2) { c ->
-                            val idx = i + c
-                            val box: View = if (idx < libCats.size) libBox(libCats[idx].first, libCats[idx].second)
-                                           else View(this@MainActivity)
-                            row.addView(box, lp(WRAP, WRAP).apply { if (c > 0) leftMargin = u(16) })
-                        }
-                        i += 2
-                        list.addView(row, lp(MATCH, WRAP).apply { topMargin = if (list.childCount > 0) u(18) else 0 })
-                    }
-                }
-                is FrameLayout -> {
-                    val host = h.itemView as FrameLayout
-                    if (homeGrid.parent !== host) {
-                        (homeGrid.parent as? ViewGroup)?.removeView(homeGrid)
-                        host.addView(homeGrid, FrameLayout.LayoutParams(homeGrid.cols * homeGrid.cellW, homeGrid.rows * homeGrid.cellH, Gravity.CENTER))
-                    }
-                }
-                else -> {
-                    val page = h.itemView as LinearLayout
-                    val items = if (flat) drawerItems else homeApps
-                    val base = if (flat) position else position - 1
-                    var i = 0
-                    for (r in 0 until page.childCount) {
-                        val row = page.getChildAt(r) as LinearLayout
-                        for (c in 0 until row.childCount) {
-                            val cell = row.getChildAt(c) as LinearLayout
-                            bindAppCell(cell, items.getOrNull(base * perPage + i))
-                            i++
-                        }
-                    }
+            val page = h.itemView as LinearLayout
+            var i = 0
+            for (r in 0 until page.childCount) {
+                val row = page.getChildAt(r) as LinearLayout
+                for (c in 0 until row.childCount) {
+                    val cell = row.getChildAt(c) as LinearLayout
+                    bindAppCell(cell, drawerItems.getOrNull(position * perPage + i))
+                    i++
                 }
             }
         }
-    }
-
-    /** iOS App Library category box: frosted square filled with 2x2 icons, label underneath */
-    private fun libBox(title: String, list: List<Any>): LinearLayout {
-        val w = root.width
-        val bw = if (w > 0) ((w - insetL - insetR - 2 * u(16) - u(16)) / 2).coerceAtLeast(u(120)).coerceAtMost(u(560)) else u(190)
-        val pad = (bw * 0.115f).toInt()
-        val gap = (bw * 0.035f).toInt()
-        val isz = (bw - 2 * pad - gap) / 2
-        val rad = bw * 0.185f
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            clipChildren = false
-        }
-        val box = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            clipChildren = false
-            setPadding(pad, pad, pad, pad)
-            glass(this, 0x66202B36, rad, 0x33FFFFFF)
-            roundClip(this, rad)
-            val show = list.take(4)
-            for (r in 0 until 2) {
-                val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                for (c in 0 until 2) {
-                    val item = show.getOrNull(r * 2 + c)
-                    val iv = ImageView(this@MainActivity)
-                    when (item) {
-                        is AppInfo -> iv.setImageBitmap(item.icon)
-                        is SysApp -> iv.setImageResource(item.res)
-                        else -> iv.visibility = View.INVISIBLE
-                    }
-                    row.addView(iv, lp(isz, isz).apply {
-                        if (c > 0) leftMargin = gap
-                        if (r > 0) topMargin = gap
-                    })
-                }
-                addView(row)
-            }
-        }
-        outer.addView(box, lp(bw, bw))
-        outer.addView(text(12f, 0xF2FFFFFF.toInt(), 1).apply {
-            text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-        }, lp(WRAP, WRAP).apply { topMargin = u(7) })
-        outer.setOnClickListener { openLibPanel(title, list) }
-        return outer
     }
 
     private fun buildDrawer(w: Int, h: Int, pill2Top: Int, barTop: Int) {
-        // portrait: iOS home surface — full-screen transparent pager, apps directly on the wallpaper
-        // landscape: classic glass drawer panel, opened by swipe up / apps button
+        // classic glass drawer panel, opened by swipe up / apps button
         drawer = FrameLayout(this).apply {
             clipChildren = true; clipToPadding = false
-            if (landscape) {
-                visibility = View.GONE
-                isClickable = true
-                elevation = u(12).toFloat()
-                glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
-                roundClip(this, u(32).toFloat())
-            }
+            visibility = View.GONE
+            isClickable = true
+            elevation = u(12).toFloat()
+            glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
+            roundClip(this, u(32).toFloat())
         }
 
         pageAdapter = PageAdapter()
@@ -909,24 +784,8 @@ class MainActivity : Activity() {
             setHasFixedSize(true)
             recycledViewPool.setMaxRecycledViews(0, 12)
             clipToPadding = false
-            if (!landscape) setPadding(0, statusTop, 0, 0)
         }
         PagerSnapHelper().attachToRecyclerView(pager)
-        if (!landscape) {
-            val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent) = true
-                override fun onSingleTapUp(e: MotionEvent): Boolean { closeAll(); exitEditMode(); return true }
-                override fun onLongPress(e: MotionEvent) { homeMenu(e.x.toInt(), e.y.toInt()) }
-                override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                    if (abs(velocityY) > abs(velocityX)) {
-                        if (velocityY < -1200) { openLibrary(); return true }
-                        if (velocityY > 1500) { expandNotifications(); return true }
-                    }
-                    return false
-                }
-            })
-            pager.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
-        }
         pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
                 if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
@@ -970,7 +829,7 @@ class MainActivity : Activity() {
             setPadding(u(66), 0, u(70), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ ->
-                (if (searching || landscape) drawerItems else homeApps).firstNotNullOfOrNull { it as? AppInfo }?.let { launch(it, null, false) }
+                drawerItems.firstNotNullOfOrNull { it as? AppInfo }?.let { launch(it, null, false) }
                 true
             }
             addTextChangedListener(object : TextWatcher {
@@ -983,12 +842,10 @@ class MainActivity : Activity() {
         val more = iconView(R.drawable.ic_more, 0xFFE6EBF0.toInt()).apply { setPadding(u(8), u(8), u(8), u(8)) }
         tap(more, u(20)) { drawerMenu(more) }
         sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
-        searchPill = sp
 
-        if (landscape) root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-        else root.addView(drawer, flp(MATCH, MATCH))
+        root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         drawer.addView(sp, flp(100, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(32) })
-        drawerTop = if (landscape) (if (h - statusTop < u(900)) statusTop + u(18) else pill2Top) else statusTop
+        drawerTop = if (h - statusTop < u(900)) statusTop + u(18) else pill2Top
         drawerBarTop = barTop
         curPage = 0
         pager.scrollToPosition(0)
@@ -1003,25 +860,13 @@ class MainActivity : Activity() {
         val h = root.height
         val sp = drawer.getChildAt(2)
         val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
-        val dh: Int
-        val dw: Int
-        if (landscape) {
-            dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
-            dh = max(u(260), h - drawerTop - bottomEdge)
-            (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomEdge; drawer.layoutParams = it }
-            (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32); sp.layoutParams = it }
-            (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
-            (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
-        } else {
-            dw = w
-            dh = h
-            (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = MATCH; it.height = MATCH; drawer.layoutParams = it }
-            (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), w - u(40)); it.bottomMargin = bottomEdge; sp.layoutParams = it }
-            (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = bottomEdge + u(80); dots.layoutParams = it }
-            // pager stops above the dots + search pill
-            (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = bottomEdge + u(136); pager.layoutParams = it }
-        }
-        val gridH = if (landscape) dh - u(136) - u(18) else h - statusTop - bottomEdge - u(136) - u(18)
+        val dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
+        val dh = max(u(260), h - drawerTop - bottomEdge)
+        (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomEdge; drawer.layoutParams = it }
+        (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32); sp.layoutParams = it }
+        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
+        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
+        val gridH = dh - u(136) - u(18)
         val cols = ((dw - u(24)) / u(136)).coerceIn(4, 8)
         val rows = (gridH / u(150)).coerceIn(2, 6)
         if (cols != pageCols || rows != pageRows) {
@@ -1030,7 +875,6 @@ class MainActivity : Activity() {
             pageAdapter.notifyDataSetChanged()
             curPage = 0; pager.scrollToPosition(0); updateDots()
         }
-        positionSearchPill()
     }
 
     private fun updateDots() {
@@ -1050,98 +894,19 @@ class MainActivity : Activity() {
             d.setOnClickListener { pager.smoothScrollToPosition(i); curPage = i; updateDots() }
         }
         dots.visibility = if (n > 1) View.VISIBLE else View.INVISIBLE
-        positionSearchPill()
-    }
-
-    /** search pill floats to the top while the App Library page is showing (portrait) */
-    private fun positionSearchPill() {
-        if (!::searchPill.isInitialized || !built || landscape) return
-        val bottomEdge = max(root.height - drawerBarTop + u(23), imeBottom + u(12))
-        val onLib = !searching && pageAdapter.itemCount > 1 && curPage == pageAdapter.itemCount - 1
-        (searchPill.layoutParams as FrameLayout.LayoutParams).let {
-            if (onLib) {
-                it.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                it.topMargin = statusTop + u(10)
-                it.bottomMargin = 0
-            } else {
-                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                it.topMargin = 0
-                it.bottomMargin = bottomEdge
-            }
-            searchPill.layoutParams = it
-        }
     }
 
     private fun filterDrawer() {
         if (!built) return
         val q = search.text.toString().trim().lowercase()
         val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
-        searching = q.isNotEmpty()
-        if (searching || landscape) {
-            drawerItems = if (q.isEmpty()) sysApps + sorted
-            else sysApps.filter { it.label.lowercase().contains(q) } +
-                sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
-            homeApps = emptyList()
-            libCats = emptyList()
-        } else {
-            drawerItems = emptyList()
-            homeApps = sorted.filter { it.key !in prefs.desktop() }
-            libCats = buildLib()
-        }
+        drawerItems = if (q.isEmpty()) sysApps + sorted
+        else sysApps.filter { it.label.lowercase().contains(q) } +
+            sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
         pageAdapter.notifyDataSetChanged()
         curPage = 0
         pager.scrollToPosition(0)
         updateDots()
-    }
-
-    /** iOS App Library: Siri-style suggestions, recently installed + auto categories */
-    private fun buildLib(): List<Pair<String, List<Any>>> {
-        val groups = LinkedHashMap<String, MutableList<Any>>()
-        val recent = prefs.recents.mapNotNull { k -> apps.firstOrNull { it.key == k } }.take(4)
-        if (recent.isNotEmpty()) groups["Usulan"] = ArrayList<Any>(recent)
-        val fresh = apps.sortedByDescending { a -> runCatching { packageManager.getPackageInfo(a.pkg, 0).firstInstallTime }.getOrDefault(0L) }.take(6)
-        if (fresh.isNotEmpty()) groups["Baru Ditambahkan"] = ArrayList<Any>(fresh)
-        (sysApps + apps).forEach { groups.getOrPut(catOf(it)) { mutableListOf() }.add(it) }
-        return groups.map { it.key to it.value.toList() }
-    }
-
-    private fun catOf(item: Any): String {
-        if (item is SysApp) return "Utilitas & Sistem"
-        val a = item as AppInfo
-        val cat = runCatching { packageManager.getApplicationInfo(a.pkg, 0).category }.getOrDefault(0)
-        val l = a.label.lowercase(); val p = a.pkg.lowercase()
-        return when {
-            cat == ApplicationInfo.CATEGORY_GAME || p.contains("game") -> "Game"
-            cat == ApplicationInfo.CATEGORY_AUDIO || p.contains("music") || p.contains("spotify") || p.contains("audio") || p.contains("podcast") -> "Musik & Audio"
-            cat == ApplicationInfo.CATEGORY_VIDEO || p.contains("video") || p.contains("youtube") || p.contains("netflix") || p.contains("movie") -> "Video"
-            cat == ApplicationInfo.CATEGORY_SOCIAL || p.contains("whatsapp") || p.contains("telegram") || p.contains("instagram") || p.contains("facebook") || p.contains("tiktok") || p.contains("twitter") || p.contains("discord") || p.contains("messenger") || p.contains("message") || p.contains("chat") -> "Sosial & Pesan"
-            cat == ApplicationInfo.CATEGORY_MAPS || p.contains("maps") || p.contains("map") || p.contains("navigat") -> "Peta & Navigasi"
-            cat == ApplicationInfo.CATEGORY_NEWS || p.contains("news") || p.contains("berita") || p.contains("koran") -> "Berita"
-            cat == ApplicationInfo.CATEGORY_IMAGE || p.contains("camera") || p.contains("gallery") || p.contains("photo") || p.contains("foto") || p.contains("pixellab") || p.contains("canva") -> "Foto & Kamera"
-            cat == ApplicationInfo.CATEGORY_PRODUCTIVITY || p.contains("office") || p.contains("docs") || p.contains("note") || p.contains("calendar") || p.contains("drive") -> "Produktivitas"
-            p.contains("browser") || p.contains("chrome") || p.contains("firefox") || p.contains("opera") || p.contains("duckduckgo") -> "Browser"
-            else -> "Lainnya"
-        }
-    }
-
-    /** full glass panel listing one App Library category */
-    private fun openLibPanel(title: String, list: List<Any>) {
-        if (!::libPanel.isInitialized || !built) return
-        libTitle.text = title
-        libList.removeAllViews()
-        val cols = (pageCols + 1).coerceIn(5, 6)
-        list.chunked(cols).forEach { chunk ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            repeat(cols) { c ->
-                val cell = appCell(u(44)).apply { setPadding(u(2), u(6), u(2), u(6)) }
-                bindAppCell(cell, chunk.getOrNull(c))
-                (cell.findViewWithTag("l") as? TextView)?.textSize = 12f
-                row.addView(cell, lp(0, WRAP, 1f).apply { if (c > 0) leftMargin = u(6) })
-            }
-            libList.addView(row, lp(MATCH, WRAP))
-        }
-        hideKeyboard()
-        showPanel(libPanel)
     }
 
     private fun drawerMenu(anchor: View) {
@@ -1180,7 +945,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this, dialogTheme())
             .setTitle("Bantuan Desktop Launcher")
             .setMessage(
-                "• Tombol grid di tengah taskbar membuka App Library (geser kiri/kanan untuk pindah halaman).\n" +
+                "• Tombol grid di tengah taskbar membuka drawer aplikasi (geser kiri/kanan untuk pindah halaman).\n" +
                 "• Tahan lalu seret ikon untuk memindah, atau tahan area kosong → Atur posisi.\n" +
                 "• Tahan ikon: buka di jendela, tambah ke desktop, info, hapus.\n" +
                 "• Tombol ≡ ○ ‹ = Recent, Home, Kembali (aktifkan aksesibilitas Desktop Launcher).\n" +
@@ -1706,7 +1471,7 @@ class MainActivity : Activity() {
     private fun toggleMediaPanel() {
         if (!NotifService.enabled(this)) { openMediaApp(); return }
         if (mediaPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel)
         refreshSessions()
         showPanel(mediaPanel)
     }
@@ -1777,35 +1542,6 @@ class MainActivity : Activity() {
         }
         notifPanel.addView(scroll, lp(MATCH, 0, 1f).apply { topMargin = dq(12) })
         root.addView(notifPanel, FrameLayout.LayoutParams(dq(380), dq(480), Gravity.BOTTOM or Gravity.END))
-    }
-
-    /** App Library category panel (opened by tapping a category box) */
-    private fun buildLibPanel() {
-        libPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            elevation = dq(12).toFloat()
-            setPadding(dq(16), dq(16), dq(16), dq(14))
-            visibility = View.GONE
-            isClickable = true
-        }
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dq(6), 0, dq(2), 0) }
-        libTitle = text(18f, Ui.TEXT, 2)
-        head.addView(libTitle, lp(0, WRAP, 1f))
-        head.addView(text(13f, Ui.BLUE, 1).apply {
-            text = "Tutup"
-            setPadding(dq(12), dq(8), dq(12), dq(8))
-            background = ripple(Color.TRANSPARENT, 14)
-            setOnClickListener { closeAll() }
-        })
-        libPanel.addView(head)
-        libList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(libList, FrameLayout.LayoutParams(MATCH, WRAP))
-        }
-        libPanel.addView(scroll, lp(MATCH, 0, 1f).apply { topMargin = dq(12) })
-        root.addView(libPanel, FrameLayout.LayoutParams(dq(560), dq(520), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
     }
 
     private val expandedGroups = HashSet<String>()
@@ -2313,7 +2049,7 @@ class MainActivity : Activity() {
     private fun toggleCalendar() {
         if (!built) return
         if (calPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(mediaPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(mediaPanel)
         calMonth.timeInMillis = System.currentTimeMillis()
         renderCalendar()
         showPanel(calPanel)
@@ -2478,7 +2214,7 @@ class MainActivity : Activity() {
         if (!built) return
         if (taskbar.visibility != View.VISIBLE) setTaskbarHidden(false)
         hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
-        if (landscape && drawer.visibility != View.VISIBLE) {
+        if (drawer.visibility != View.VISIBLE) {
             filterDrawer()
             showPanel(drawer)
             pager.post { staggerDrawer() }
@@ -2489,25 +2225,14 @@ class MainActivity : Activity() {
         }
     }
 
-    /** iOS: apps button toggles between the first page and the App Library (last page) */
-    private fun openLibrary() {
-        if (!built) return
-        if (search.text.isNotEmpty()) search.setText("")
-        hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
-        if (curPage >= pageAdapter.itemCount - 1) pager.smoothScrollToPosition(0)
-        else pager.smoothScrollToPosition(pageAdapter.itemCount - 1)
-    }
-
     private fun toggleDrawer() {
         if (!built) return
-        if (landscape) { if (drawer.visibility == View.VISIBLE) closeAll() else openDrawer(false); return }
-        if (searching) { search.setText(""); pager.smoothScrollToPosition(0); return }
-        openLibrary()
+        if (drawer.visibility == View.VISIBLE) closeAll() else openDrawer(false)
     }
 
     private fun toggleNotif() {
         if (notifPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         updateClock()
         showPanel(notifPanel)
         refreshNotifications()
@@ -2515,7 +2240,7 @@ class MainActivity : Activity() {
 
     private fun toggleQs() {
         if (qsPanel.visibility == View.VISIBLE) { closeAll(); return }
-        hideKeyboard(); if (landscape) hidePanel(drawer); hidePanel(notifPanel); hidePanel(calPanel); hidePanel(mediaPanel)
+        hideKeyboard(); hidePanel(drawer); hidePanel(notifPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         refreshQs()
         showPanel(qsPanel)
     }
@@ -2525,8 +2250,8 @@ class MainActivity : Activity() {
         hideKeyboard()
         homeGrid.endEdit()
         if (search.text.isNotEmpty()) search.setText("")
-        if (landscape) hidePanel(drawer)
-        hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel); hidePanel(libPanel)
+        hidePanel(drawer)
+        hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
         notifPanel.translationY = 0f
         scrim.visibility = View.GONE
     }

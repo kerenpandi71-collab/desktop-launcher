@@ -1,6 +1,10 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.5.6) — landscape DeX style klasik, potret ala iPhone (app berhalaman + App Library).
+Launcher Android desktop (v5.6.0) — landscape DeX style klasik (landscape-only).
+
+## Baru di v5.6.0
+- **Mode portrait dihapus total sampai bersih**: launcher kembali landscape-only (`sensorLandscape`) — kode iOS paged home, App Library, panel kategori, dan semua cabang portrait dibuang dari MainActivity (~320 baris dikurangi)
+- Drawer panel glass klasik + desktop grid bebas seperti v5.4.x, tidak ada cabang `landscape`/`portrait` lagi
 
 ## Baru di v5.5.6
 - **Panel kategori App Library dirapikan**: grid 5 kolom dengan ikon lebih kecil dan label 12sp (tidak lagi 4 sel raksasa), judul header lebih proporsional
