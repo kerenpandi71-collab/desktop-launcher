@@ -684,7 +684,7 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x1FFFFFFF)
-        val iv = ImageView(this).apply { tag = "i" }
+        val iv = ImageView(this@MainActivity).apply { tag = "i" }
         addView(iv, lp(iconSize, iconSize))
         pressScale(this, 0.86f, iv)
         addView(dtext(14, 0xFFF4F6F9.toInt()).apply {
