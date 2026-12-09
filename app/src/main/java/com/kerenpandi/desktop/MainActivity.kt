@@ -806,7 +806,7 @@ class MainActivity : Activity() {
                             val idx = i + c
                             val box: View = if (idx < libCats.size) libBox(libCats[idx].first, libCats[idx].second)
                                            else View(this@MainActivity)
-                            row.addView(box, lp(WRAP, WRAP).apply { if (c > 0) leftMargin = u(20) })
+                            row.addView(box, lp(WRAP, WRAP).apply { if (c > 0) leftMargin = u(16) })
                         }
                         i += 2
                         list.addView(row, lp(MATCH, WRAP).apply { topMargin = if (list.childCount > 0) u(18) else 0 })
@@ -840,11 +840,11 @@ class MainActivity : Activity() {
     /** iOS App Library category box: frosted square filled with 2x2 icons, label underneath */
     private fun libBox(title: String, list: List<Any>): LinearLayout {
         val w = root.width
-        val bw = if (w > 0) ((w - insetL - insetR) * 0.25f).toInt().coerceAtMost(u(260)) else u(190)
-        val pad = (bw * 0.075f).toInt()
-        val gap = (bw * 0.045f).toInt()
+        val bw = if (w > 0) ((w - insetL - insetR - 2 * u(16) - u(16)) / 2).coerceAtLeast(u(120)).coerceAtMost(u(560)) else u(190)
+        val pad = (bw * 0.115f).toInt()
+        val gap = (bw * 0.035f).toInt()
         val isz = (bw - 2 * pad - gap) / 2
-        val rad = bw * 0.225f
+        val rad = bw * 0.185f
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
