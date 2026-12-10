@@ -35,6 +35,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
+    // viewpager2 pulls an old fragment; ActivityResult APIs need >= 1.3
+    implementation("androidx.fragment:fragment:1.8.5")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
