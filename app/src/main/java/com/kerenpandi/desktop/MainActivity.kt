@@ -1,7 +1,8 @@
 package com.kerenpandi.desktop
 
 import android.Manifest
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import com.kerenpandi.desktop.ios.IosLauncher
 import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.app.Notification
@@ -101,7 +102,7 @@ data class SysApp(val id: String, val label: String, val res: Int) {
     val key: String get() = "sys:$id"
 }
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -144,6 +145,12 @@ class MainActivity : Activity() {
     }
 
     private lateinit var root: FrameLayout
+    /** content view: holds the landscape desktop [root] and the portrait iOS Springboard */
+    private lateinit var shell: FrameLayout
+    private lateinit var ios: IosLauncher
+    private var iosRoot: View? = null
+    /** true while the phone is in portrait: the iOS Springboard is shown, the desktop is parked untouched */
+    private var iosMode = false
     private var built = false
     private lateinit var homeGrid: HomeGrid
 
@@ -227,7 +234,10 @@ class MainActivity : Activity() {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         root = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
-        setContentView(root)
+        shell = FrameLayout(this)
+        shell.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(shell)
+        ios = IosLauncher(this)
         applySystemBars()
         Sh.init()
         Sh.onChanged = { onShizukuChanged() }
@@ -257,6 +267,34 @@ class MainActivity : Activity() {
         loadApps()
         loadBlur()
         maybeAskStorage()
+        applyMode()
+    }
+
+    private fun isPortrait() = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    /** Portrait = iOS Springboard, landscape = the original desktop (unchanged). */
+    private fun applyMode() {
+        val portrait = isPortrait()
+        if (portrait == iosMode) return
+        iosMode = portrait
+        if (portrait) {
+            closeAll()
+            exitEditMode()
+            val v = iosRoot ?: ios.start().also {
+                shell.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                iosRoot = it
+            }
+            root.visibility = View.GONE
+            v.visibility = View.VISIBLE
+            ios.onEnter(resumed)
+        } else {
+            ios.onExit()
+            iosRoot?.visibility = View.GONE
+            root.visibility = View.VISIBLE
+            scheduleBuild()
+        }
+        applySystemBars()
+        ViewCompat.requestApplyInsets(shell)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -278,7 +316,7 @@ class MainActivity : Activity() {
     /** hide the status bar (swipe from the top shows it temporarily) */
     private fun applySystemBars() {
         val c = WindowCompat.getInsetsController(window, window.decorView)
-        if (prefs.hideStatusBar) {
+        if (prefs.hideStatusBar && !iosMode) {
             c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             c.hide(WindowInsetsCompat.Type.statusBars())
         } else c.show(WindowInsetsCompat.Type.statusBars())
@@ -306,15 +344,18 @@ class MainActivity : Activity() {
         setupMedia()
         if (Sh.granted() && !getSharedPreferences("desktop", MODE_PRIVATE).getBoolean("sh_auto", false)) shizukuAutoGrant(false)
         if (WallBlur.bitmap == null && Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) loadBlur()
+        if (iosMode) ios.onResume()
     }
 
     override fun onPause() {
         resumed = false
+        ios.onPause()
         super.onPause()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyMode()
         scheduleBuild()
     }
 
@@ -322,10 +363,12 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         closeAll()
         exitEditMode()
+        if (iosMode) ios.onNewIntent(intent)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (iosMode) { ios.handleBack(); return }
         closeAll()
     }
 
@@ -341,6 +384,7 @@ class MainActivity : Activity() {
         runCatching { unregisterReceiver(pkgReceiver) }
         runCatching { unregisterReceiver(wallReceiver) }
         io.shutdownNow()
+        ios.destroy()
         super.onDestroy()
     }
 
@@ -449,6 +493,7 @@ class MainActivity : Activity() {
     }
 
     private val buildRunnable = Runnable {
+        if (iosMode) return@Runnable
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return@Runnable

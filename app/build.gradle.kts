@@ -11,8 +11,8 @@ android {
         applicationId = "com.kerenpandi.desktop"
         minSdk = 26
         targetSdk = 34
-        versionCode = 34
-        versionName = "5.6.0"
+        versionCode = 35
+        versionName = "6.0.0"
     }
 
     buildTypes {
@@ -31,7 +31,10 @@ android {
 }
 
 dependencies {
+    implementation(project(":liquidglass"))
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
