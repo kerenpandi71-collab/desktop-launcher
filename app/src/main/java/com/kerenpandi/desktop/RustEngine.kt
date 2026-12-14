@@ -26,6 +26,11 @@ internal object RustEngine {
         runCatching { nativeEngineVersion() }.getOrNull()
     } else null
 
+    fun isAreaFree(cols: Int, rows: Int, cx: Int, cy: Int, sx: Int, sy: Int, occupied: IntArray): Boolean? {
+        if (!loaded) return null
+        return runCatching { nativeIsAreaFree(cols, rows, cx, cy, sx, sy, occupied) == 1 }.getOrNull()
+    }
+
     fun findFreeCell(cols: Int, rows: Int, sx: Int, sy: Int, px: Int, py: Int, occupied: IntArray): IntArray? {
         if (!loaded) return null
         return runCatching { nativeFindFreeCell(cols, rows, sx, sy, px, py, occupied) }.getOrNull()?.takeIf { it.size == 2 }
