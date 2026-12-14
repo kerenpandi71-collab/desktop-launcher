@@ -900,9 +900,24 @@ class MainActivity : Activity() {
         if (!built) return
         val q = search.text.toString().trim().lowercase()
         val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
-        drawerItems = if (q.isEmpty()) sysApps + sorted
-        else sysApps.filter { it.label.lowercase().contains(q) } +
-            sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+        val allItems: List<Any> = sysApps + sorted
+        drawerItems = if (q.isEmpty()) {
+            allItems
+        } else {
+            // Rust ranks matching labels and package names natively; retain the Kotlin
+            // filter as a safe fallback when the optional ARM64 library is unavailable.
+            val candidates = allItems.map { item ->
+                when (item) {
+                    is SysApp -> "${item.label}\n${item.id}"
+                    is AppInfo -> "${item.label}\n${item.pkg}"
+                    else -> ""
+                }
+            }.toTypedArray()
+            val nativeMatches = RustEngine.filterIndices(q, candidates)
+            nativeMatches?.mapNotNull { index -> allItems.getOrNull(index) }
+                ?: (sysApps.filter { it.label.lowercase().contains(q) } +
+                    sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) })
+        }
         pageAdapter.notifyDataSetChanged()
         curPage = 0
         pager.scrollToPosition(0)
