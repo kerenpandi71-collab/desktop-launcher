@@ -89,6 +89,17 @@ pub extern "system" fn Java_com_kerenpandi_desktop_RustEngine_nativeFilterIndice
 }
 
 
+fn area_is_free(cols: i32, rows: i32, cx: i32, cy: i32, sx: i32, sy: i32, occupied: &[i32]) -> bool {
+    if cols <= 0 || rows <= 0 || cx < 0 || cy < 0 || sx <= 0 || sy <= 0
+        || cx + sx > cols || cy + sy > rows || occupied.len() % 4 != 0 {
+        return false;
+    }
+    !occupied.chunks_exact(4).any(|r| {
+        let (ox, oy, ow, oh) = (r[0], r[1], r[2], r[3]);
+        ow > 0 && oh > 0 && cx < ox + ow && cx + sx > ox && cy < oy + oh && cy + sy > oy
+    })
+}
+
 fn find_free_cell(cols: i32, rows: i32, sx: i32, sy: i32, px: i32, py: i32, occupied: &[i32]) -> Option<[i32; 2]> {
     if cols <= 0 || rows <= 0 || sx <= 0 || sy <= 0 || sx > cols || sy > rows || occupied.len() % 4 != 0 { return None; }
     let mut best: Option<([i32; 2], i64)> = None;
@@ -123,7 +134,7 @@ pub extern "system" fn Java_com_kerenpandi_desktop_RustEngine_nativeFindFreeCell
 
 #[cfg(test)]
 mod tests {
-    use super::{find_free_cell, rank_candidates};
+    use super::{area_is_free, find_free_cell, rank_candidates};
 
     #[test]
     fn exact_and_prefix_matches_rank_first() {
