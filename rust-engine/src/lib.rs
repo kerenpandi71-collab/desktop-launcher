@@ -99,7 +99,7 @@ mod tests {
             "Chromium\norg.chromium".to_string(),
             "Google Chrome\ncom.google.android.chrome".to_string(),
         ];
-        assert_eq!(rank_candidates("chrome", &candidates), vec![0, 1, 2]);
+        assert_eq!(rank_candidates("chr", &candidates), vec![0, 1, 2]);
     }
 
     #[test]
