@@ -79,6 +79,15 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
 
     /** nearest free area to (px,py), or null when the grid is full */
     fun findFree(sx: Int, sy: Int, px: Int = 0, py: Int = 0, ignore: View? = null): IntArray? {
+        val occupied = ArrayList<Int>()
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child === ignore) continue
+            val lp = child.layoutParams as? LP ?: continue
+            occupied.add(lp.cx); occupied.add(lp.cy); occupied.add(lp.sx); occupied.add(lp.sy)
+        }
+        RustEngine.findFreeCell(cols, rows, sx, sy, px, py, occupied.toIntArray())?.let { return it }
+
         var best: IntArray? = null
         var bestD = Int.MAX_VALUE
         for (y in 0..rows - sy) for (x in 0..cols - sx) {
