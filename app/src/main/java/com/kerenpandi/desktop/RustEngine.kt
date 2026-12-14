@@ -20,6 +20,9 @@ internal object RustEngine {
     private external fun nativeFilterIndices(query: String, candidates: Array<String>): IntArray
 
     @JvmStatic
+    private external fun nativeIsAreaFree(cols: Int, rows: Int, cx: Int, cy: Int, sx: Int, sy: Int, occupied: IntArray): Int
+
+    @JvmStatic
     private external fun nativeFindFreeCell(cols: Int, rows: Int, sx: Int, sy: Int, px: Int, py: Int, occupied: IntArray): IntArray
 
     fun version(): String? = if (loaded) {
