@@ -88,9 +88,42 @@ pub extern "system" fn Java_com_kerenpandi_desktop_RustEngine_nativeFilterIndice
     output.into_raw()
 }
 
+
+fn find_free_cell(cols: i32, rows: i32, sx: i32, sy: i32, px: i32, py: i32, occupied: &[i32]) -> Option<[i32; 2]> {
+    if cols <= 0 || rows <= 0 || sx <= 0 || sy <= 0 || sx > cols || sy > rows || occupied.len() % 4 != 0 { return None; }
+    let mut best: Option<([i32; 2], i64)> = None;
+    for y in 0..=(rows - sy) {
+        for x in 0..=(cols - sx) {
+            let blocked = occupied.chunks_exact(4).any(|r| {
+                let (ox, oy, ow, oh) = (r[0], r[1], r[2], r[3]);
+                ow > 0 && oh > 0 && x < ox + ow && x + sx > ox && y < oy + oh && y + sy > oy
+            });
+            if blocked { continue; }
+            let dx = (x - px) as i64; let dy = (y - py) as i64;
+            let distance = dx * dx + dy * dy;
+            if best.map(|(_, d)| distance < d).unwrap_or(true) { best = Some(([x, y], distance)); }
+        }
+    }
+    best.map(|(cell, _)| cell)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_kerenpandi_desktop_RustEngine_nativeFindFreeCell(
+    mut env: JNIEnv, _class: JClass, cols: jint, rows: jint, sx: jint, sy: jint,
+    px: jint, py: jint, occupied: jni::objects::JIntArray,
+) -> jintArray {
+    let len = match env.get_array_length(&occupied) { Ok(v) => v, Err(_) => return std::ptr::null_mut() };
+    let mut values = vec![0i32; len as usize];
+    if env.get_int_array_region(&occupied, 0, &mut values).is_err() { return std::ptr::null_mut(); }
+    let result = find_free_cell(cols, rows, sx, sy, px, py, &values).map(|v| v.to_vec()).unwrap_or_default();
+    let output = match env.new_int_array(result.len() as i32) { Ok(v) => v, Err(_) => return std::ptr::null_mut() };
+    if env.set_int_array_region(&output, 0, &result).is_err() { return std::ptr::null_mut(); }
+    output.into_raw()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::rank_candidates;
+    use super::{find_free_cell, rank_candidates};
 
     #[test]
     fn exact_and_prefix_matches_rank_first() {
@@ -109,6 +142,18 @@ mod tests {
             "Files\ncom.android.documentsui".to_string(),
         ];
         assert_eq!(rank_candidates("documentsui", &candidates), vec![1]);
+    }
+
+    #[test]
+    fn nearest_free_grid_cell_respects_occupied_rectangles() {
+        let occupied = [0, 0, 1, 1, 1, 0, 1, 1];
+        assert_eq!(find_free_cell(3, 2, 1, 1, 0, 0, &occupied), Some([0, 1]));
+    }
+
+    #[test]
+    fn full_grid_has_no_free_cell() {
+        let occupied = [0, 0, 2, 2];
+        assert_eq!(find_free_cell(2, 2, 1, 1, 0, 0, &occupied), None);
     }
 
     #[test]
