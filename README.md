@@ -151,6 +151,7 @@ GitHub Actions -> artifact `Desktop-Launcher-apk`.
 Build verification is run on pushes to `feature/**` as well as `main`.
 - Added an ARM64 Rust `cdylib` under `rust-engine/` and a guarded Kotlin/JNI bridge.
 - App Drawer search now uses Rust for native matching and ranking of app labels and package names.
+- HomeGrid nearest-free-cell placement is handled by Rust, with Kotlin fallback and Rust unit coverage.
 - Kotlin retains a fallback when the native library is unavailable, so unsupported ABIs do not crash the launcher.
 - GitHub Actions tests the Rust crate, builds the ARM64 Android library with cargo-ndk, then packages debug and release APKs.
 - This is the first migration step, not yet a claim that the entire launcher UI has been rewritten in Rust. Android lifecycle, HOME integration, widgets, notifications, and system APIs remain hosted by the existing Kotlin layer while their boundaries are migrated deliberately.
