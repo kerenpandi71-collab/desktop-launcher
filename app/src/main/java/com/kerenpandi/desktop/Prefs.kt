@@ -1,9 +1,12 @@
 package com.kerenpandi.desktop
 
 import android.content.Context
+import android.content.res.Configuration
 
-class Prefs(ctx: Context) {
+class Prefs(private val ctx: Context) {
     private val sp = ctx.getSharedPreferences("desktop", Context.MODE_PRIVATE)
+    private val orientationSuffix: String
+        get() = if (ctx.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) "_p" else "_l"
 
     private fun get(k: String): List<String> = (sp.getString(k, "") ?: "").split("|").filter { it.isNotBlank() }
     private fun put(k: String, v: List<String>) = sp.edit().putString(k, v.joinToString("|")).apply()
@@ -45,7 +48,7 @@ class Prefs(ctx: Context) {
         get() = bool("sort_desc", false)
         set(v) = setBool("sort_desc", v)
 
-    // ---------- desktop icons + widgets (landscape-only since v5.4.0; keys kept for continuity) ----------
+    // ---------- orientation-specific desktop layouts ----------
 
     private fun migrate() {
         if (bool("split_v5", false)) return
@@ -56,14 +59,14 @@ class Prefs(ctx: Context) {
             .putBoolean("split_v5", true).apply()
     }
 
-    fun desktop(): List<String> { migrate(); return get("desktop_l") }
-    fun setDesktop(v: List<String>) { migrate(); put("desktop_l", v.distinct()) }
-    fun widgets(): List<String> { migrate(); return get("widgets_l") }
-    fun setWidgets(v: List<String>) { migrate(); put("widgets_l", v.distinct()) }
+    fun desktop(): List<String> { migrate(); return get("desktop$orientationSuffix") }
+    fun setDesktop(v: List<String>) { migrate(); put("desktop$orientationSuffix", v.distinct()) }
+    fun widgets(): List<String> { migrate(); return get("widgets$orientationSuffix") }
+    fun setWidgets(v: List<String>) { migrate(); put("widgets$orientationSuffix", v.distinct()) }
 
     /** cell positions: id -> [cx, cy, sx, sy] */
     fun positions(): MutableMap<String, IntArray> {
-        val raw = sp.getString("pos_l", "") ?: ""
+        val raw = sp.getString("pos$orientationSuffix", "") ?: ""
         val m = LinkedHashMap<String, IntArray>()
         raw.split(";").forEach { e ->
             val i = e.lastIndexOf('=')
@@ -74,7 +77,7 @@ class Prefs(ctx: Context) {
         return m
     }
     fun savePositions(m: Map<String, IntArray>) {
-        sp.edit().putString("pos_l", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).commit()
+        sp.edit().putString("pos$orientationSuffix", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).commit()
     }
 
     fun getSeeded5() = bool("seeded_v4", false)
