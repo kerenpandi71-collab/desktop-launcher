@@ -144,3 +144,11 @@ Launcher Android desktop (v5.6.0) — landscape DeX style klasik (landscape-only
 
 ## Build
 GitHub Actions -> artifact `Desktop-Launcher-apk`.
+
+
+## Rust native engine — migration phase 1
+- Added an ARM64 Rust `cdylib` under `rust-engine/` and a guarded Kotlin/JNI bridge.
+- App Drawer search now uses Rust for native matching and ranking of app labels and package names.
+- Kotlin retains a fallback when the native library is unavailable, so unsupported ABIs do not crash the launcher.
+- GitHub Actions tests the Rust crate, builds the ARM64 Android library with cargo-ndk, then packages debug and release APKs.
+- This is the first migration step, not yet a claim that the entire launcher UI has been rewritten in Rust. Android lifecycle, HOME integration, widgets, notifications, and system APIs remain hosted by the existing Kotlin layer while their boundaries are migrated deliberately.
