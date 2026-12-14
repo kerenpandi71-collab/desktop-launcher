@@ -118,6 +118,18 @@ fn find_free_cell(cols: i32, rows: i32, sx: i32, sy: i32, px: i32, py: i32, occu
     best.map(|(cell, _)| cell)
 }
 
+
+#[no_mangle]
+pub extern "system" fn Java_com_kerenpandi_desktop_RustEngine_nativeIsAreaFree(
+    mut env: JNIEnv, _class: JClass, cols: jint, rows: jint, cx: jint, cy: jint,
+    sx: jint, sy: jint, occupied: jni::objects::JIntArray,
+) -> jint {
+    let len = match env.get_array_length(&occupied) { Ok(v) => v, Err(_) => return 0 };
+    let mut values = vec![0i32; len as usize];
+    if env.get_int_array_region(&occupied, 0, &mut values).is_err() { return 0; }
+    if area_is_free(cols, rows, cx, cy, sx, sy, &values) { 1 } else { 0 }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_kerenpandi_desktop_RustEngine_nativeFindFreeCell(
     mut env: JNIEnv, _class: JClass, cols: jint, rows: jint, sx: jint, sy: jint,
