@@ -19,9 +19,17 @@ internal object RustEngine {
     @JvmStatic
     private external fun nativeFilterIndices(query: String, candidates: Array<String>): IntArray
 
+    @JvmStatic
+    private external fun nativeFindFreeCell(cols: Int, rows: Int, sx: Int, sy: Int, px: Int, py: Int, occupied: IntArray): IntArray
+
     fun version(): String? = if (loaded) {
         runCatching { nativeEngineVersion() }.getOrNull()
     } else null
+
+    fun findFreeCell(cols: Int, rows: Int, sx: Int, sy: Int, px: Int, py: Int, occupied: IntArray): IntArray? {
+        if (!loaded) return null
+        return runCatching { nativeFindFreeCell(cols, rows, sx, sy, px, py, occupied) }.getOrNull()?.takeIf { it.size == 2 }
+    }
 
     fun filterIndices(query: String, candidates: Array<String>): IntArray? {
         if (!loaded) return null
