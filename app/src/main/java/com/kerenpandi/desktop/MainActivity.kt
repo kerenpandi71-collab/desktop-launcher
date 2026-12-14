@@ -914,7 +914,7 @@ class MainActivity : Activity() {
                 }
             }.toTypedArray()
             val nativeMatches = RustEngine.filterIndices(q, candidates)
-            nativeMatches?.mapNotNull { index -> allItems.getOrNull(index) }
+            nativeMatches?.toList()?.mapNotNull { index -> allItems.getOrNull(index) }
                 ?: (sysApps.filter { it.label.lowercase().contains(q) } +
                     sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) })
         }
