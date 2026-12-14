@@ -67,11 +67,20 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
     }
 
     fun isFree(cx: Int, cy: Int, sx: Int, sy: Int, ignore: View?): Boolean {
-        if (cx < 0 || cy < 0 || cx + sx > cols || cy + sy > rows) return false
+        val occupied = ArrayList<Int>()
         for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (c === ignore) continue
-            val lp = c.layoutParams as? LP ?: continue
+            val child = getChildAt(i)
+            if (child === ignore) continue
+            val lp = child.layoutParams as? LP ?: continue
+            occupied.add(lp.cx); occupied.add(lp.cy); occupied.add(lp.sx); occupied.add(lp.sy)
+        }
+        RustEngine.isAreaFree(cols, rows, cx, cy, sx, sy, occupied.toIntArray())?.let { return it }
+
+        if (cx < 0 || cy < 0 || sx <= 0 || sy <= 0 || cx + sx > cols || cy + sy > rows) return false
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child === ignore) continue
+            val lp = child.layoutParams as? LP ?: continue
             if (cx < lp.cx + lp.sx && cx + sx > lp.cx && cy < lp.cy + lp.sy && cy + sy > lp.cy) return false
         }
         return true
