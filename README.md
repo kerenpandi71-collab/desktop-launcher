@@ -147,6 +147,8 @@ GitHub Actions -> artifact `Desktop-Launcher-apk`.
 
 
 ## Rust native engine — migration phase 1
+
+Build verification is run on pushes to `feature/**` as well as `main`.
 - Added an ARM64 Rust `cdylib` under `rust-engine/` and a guarded Kotlin/JNI bridge.
 - App Drawer search now uses Rust for native matching and ranking of app labels and package names.
 - Kotlin retains a fallback when the native library is unavailable, so unsupported ABIs do not crash the launcher.
