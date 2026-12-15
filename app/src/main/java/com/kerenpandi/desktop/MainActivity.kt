@@ -1154,55 +1154,88 @@ class MainActivity : Activity() {
         trow.addView(collapse, lp(u(36), u(36)).apply { rightMargin = u(6) })
         time.addView(trow, flp(WRAP, MATCH))
 
-        // ---- compact centered dock (macOS / DeX style): the pill hugs its content ----
-        // widths are measured from real text so nothing overlaps at any DPI
-        val timeSample = if (android.text.format.DateFormat.is24HourFormat(this)) "23:59" else "12:59 PM"
-        val dateSample = SimpleDateFormat("EEE, M/d", Locale.getDefault()).format(Date())
-        val timeTextW = max(trayTime.paint.measureText(timeSample), trayDate.paint.measureText(dateSample)).toInt() + u(4)
-        val timeW = u(14) + timeTextW + u(6) + u(36) + u(6)
-        val battW = u(12) + u(26) + u(5) + trayBattery.paint.measureText("100%").toInt() + u(14)
-        val avail = usableW - u(60) - u(20)
-        val gap = u(8)
-        val leftItems = mutableListOf<Pair<View, Int>>(nav to u(127), searchChip to u(50), media to u(300))
-        val rightItems = mutableListOf<Pair<View, Int>>(notif to u(50), battery to battW, gear to u(50), time to timeW)
-        val appsW = u(64)
-        fun groupW(l: List<Pair<View, Int>>) = if (l.isEmpty()) 0 else l.sumOf { it.second } + gap * (l.size - 1)
-        fun plainW() = groupW(leftItems) + groupW(rightItems) + appsW + 2 * gap
-        val drops = listOf<() -> Unit>(
-            { leftItems.removeAll { it.first === media } },
-            { leftItems.removeAll { it.first === searchChip } },
-            { rightItems.removeAll { it.first === gear } },
-            { rightItems.removeAll { it.first === battery } },
-            { trayDate.visibility = View.GONE; rightItems.replaceAll { if (it.first === time) time to (timeW - timeTextW + trayTime.paint.measureText(timeSample).toInt() + u(4)) else it } },
-        )
-        var centered = false
-        fun centeredW() = 2 * max(groupW(leftItems), groupW(rightItems)) + appsW + 2 * gap
-        centered = true
-        for (d in drops) { if (centeredW() <= avail) break; d() }
-        if (centeredW() > avail) centered = false
-        if (!centered && plainW() > avail) {
-            // last resort: compact nav (home + back) so the bar never overlaps
-            leftItems.replaceAll { if (it.first === nav) nav to u(80) else it }
-            if (navRow.childCount == 3) navRow.removeViewAt(0)
-        }
-        val sideW = if (centered) max(groupW(leftItems), groupW(rightItems)) else 0
-
-        val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
-        leftItems.forEachIndexed { i, (v, wv) -> leftBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-        val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL; clipChildren = false }
-        rightItems.forEachIndexed { i, (v, wv) -> rightBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-        if (centered) {
-            row.addView(leftBox, lp(sideW, MATCH))
-            row.addView(View(this), lp(0, 1, 1f))
-            row.addView(apps, lp(appsW, barH))
-            row.addView(View(this), lp(0, 1, 1f))
-            row.addView(rightBox, lp(sideW, MATCH))
+        if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
+            // Portrait: compact vertical control rail on the upper-left edge.
+            row.orientation = LinearLayout.VERTICAL
+            row.gravity = Gravity.CENTER_HORIZONTAL
+            row.setPadding(u(5), u(7), u(5), u(7))
+            val railGap = u(6)
+            navRow.orientation = LinearLayout.VERTICAL
+            navRow.removeAllViews()
+            listOf(R.drawable.ic_menu to AccessibilityService.GLOBAL_ACTION_RECENTS,
+                R.drawable.ic_home_circle to AccessibilityService.GLOBAL_ACTION_HOME,
+                R.drawable.ic_back to AccessibilityService.GLOBAL_ACTION_BACK).forEach { (res, act) ->
+                val b = FrameLayout(this)
+                b.addView(iconView(res, 0xFFE9EDF2.toInt()), flp(u(23), u(23), Gravity.CENTER))
+                tap(b, u(8)) { navAction(act) }
+                navRow.addView(b, lp(u(52), u(38)))
+            }
+            row.addView(nav, lp(u(60), u(116)))
+            row.addView(searchChip, lp(u(60), u(48)).apply { topMargin = railGap })
+            row.addView(apps, lp(u(60), u(52)).apply { topMargin = railGap })
+            row.addView(notif, lp(u(60), u(48)).apply { topMargin = railGap })
+            row.addView(battery, lp(u(60), u(48)).apply { topMargin = railGap })
+            row.addView(gear, lp(u(60), u(48)).apply { topMargin = railGap })
+            trayDate.visibility = View.GONE
+            tcol.setPadding(u(3), 0, u(3), 0)
+            trow.removeView(collapse)
+            row.addView(time, lp(u(60), u(48)).apply { topMargin = railGap })
+            row.addView(media, lp(u(60), u(64)).apply { topMargin = railGap })
+            taskbar.addView(row, flp(WRAP, WRAP, Gravity.TOP or Gravity.START))
+            root.addView(taskbar, flp(u(72), WRAP).apply {
+                leftMargin = insetL + u(5)
+                topMargin = statusTop + u(12)
+            })
         } else {
-            row.addView(leftBox, lp(WRAP, MATCH))
-            row.addView(apps, lp(appsW, barH).apply { leftMargin = gap })
-            row.addView(rightBox, lp(WRAP, MATCH))
+            // Landscape: retain the centered horizontal desktop dock.
+            val timeSample = if (android.text.format.DateFormat.is24HourFormat(this)) "23:59" else "12:59 PM"
+            val dateSample = SimpleDateFormat("EEE, M/d", Locale.getDefault()).format(Date())
+            val timeTextW = max(trayTime.paint.measureText(timeSample), trayDate.paint.measureText(dateSample)).toInt() + u(4)
+            val timeW = u(14) + timeTextW + u(6) + u(36) + u(6)
+            val battW = u(12) + u(26) + u(5) + trayBattery.paint.measureText("100%").toInt() + u(14)
+            val avail = usableW - u(60) - u(20)
+            val gap = u(8)
+            val leftItems = mutableListOf<Pair<View, Int>>(nav to u(127), searchChip to u(50), media to u(300))
+            val rightItems = mutableListOf<Pair<View, Int>>(notif to u(50), battery to battW, gear to u(50), time to timeW)
+            val appsW = u(64)
+            fun groupW(l: List<Pair<View, Int>>) = if (l.isEmpty()) 0 else l.sumOf { it.second } + gap * (l.size - 1)
+            fun plainW() = groupW(leftItems) + groupW(rightItems) + appsW + 2 * gap
+            val drops = listOf<() -> Unit>(
+                { leftItems.removeAll { it.first === media } },
+                { leftItems.removeAll { it.first === searchChip } },
+                { rightItems.removeAll { it.first === gear } },
+                { rightItems.removeAll { it.first === battery } },
+                { trayDate.visibility = View.GONE; rightItems.replaceAll { if (it.first === time) time to (timeW - timeTextW + trayTime.paint.measureText(timeSample).toInt() + u(4)) else it } },
+            )
+            var centered = true
+            fun centeredW() = 2 * max(groupW(leftItems), groupW(rightItems)) + appsW + 2 * gap
+            for (d in drops) { if (centeredW() <= avail) break; d() }
+            if (centeredW() > avail) centered = false
+            if (!centered && plainW() > avail) {
+                leftItems.replaceAll { if (it.first === nav) nav to u(80) else it }
+                if (navRow.childCount == 3) navRow.removeViewAt(0)
+            }
+            val sideW = if (centered) max(groupW(leftItems), groupW(rightItems)) else 0
+            val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
+            leftItems.forEachIndexed { i, (v, wv) -> leftBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
+            val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL; clipChildren = false }
+            rightItems.forEachIndexed { i, (v, wv) -> rightBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
+            if (centered) {
+                row.addView(leftBox, lp(sideW, MATCH))
+                row.addView(View(this), lp(0, 1, 1f))
+                row.addView(apps, lp(appsW, barH))
+                row.addView(View(this), lp(0, 1, 1f))
+                row.addView(rightBox, lp(sideW, MATCH))
+            } else {
+                row.addView(leftBox, lp(WRAP, MATCH))
+                row.addView(apps, lp(appsW, barH).apply { leftMargin = gap })
+                row.addView(rightBox, lp(WRAP, MATCH))
+            }
+            taskbar.addView(row, flp(MATCH, u(60), Gravity.BOTTOM))
+            root.addView(taskbar, flp(MATCH, u(60), Gravity.BOTTOM).apply {
+                leftMargin = insetL + u(30); rightMargin = insetR + u(30); bottomMargin = barBottom
+            })
         }
-        taskbar.addView(row, flp(MATCH, u(60), Gravity.BOTTOM))
 
         var downY = 0f
         row.setOnTouchListener { _, e ->
@@ -1212,9 +1245,6 @@ class MainActivity : Activity() {
             }
             true
         }
-        root.addView(taskbar, flp(MATCH, u(60), Gravity.BOTTOM).apply {
-            leftMargin = insetL + u(30); rightMargin = insetR + u(30); bottomMargin = barBottom
-        })
         taskbar.elevation = u(10).toFloat()
     }
 
