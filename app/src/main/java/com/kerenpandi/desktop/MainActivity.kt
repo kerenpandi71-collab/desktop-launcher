@@ -884,9 +884,10 @@ class MainActivity : Activity() {
                 it.leftMargin = 0
                 it.rightMargin = 0
             } else {
-                it.gravity = Gravity.BOTTOM or Gravity.START
-                it.leftMargin = insetL + u(88)
-                it.rightMargin = insetR + u(12)
+                // Landscape keeps the original centered drawer geometry.
+                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                it.leftMargin = 0
+                it.rightMargin = 0
             }
             drawer.layoutParams = it
         }
