@@ -884,8 +884,9 @@ class MainActivity : Activity() {
                 it.leftMargin = 0
                 it.rightMargin = 0
             } else {
-                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                it.leftMargin = 0; it.rightMargin = 0
+                it.gravity = Gravity.BOTTOM or Gravity.START
+                it.leftMargin = insetL + u(88)
+                it.rightMargin = insetR + u(12)
             }
             drawer.layoutParams = it
         }
@@ -894,8 +895,8 @@ class MainActivity : Activity() {
             it.bottomMargin = if (portrait) u(24) else u(32)
             sp.layoutParams = it
         }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(88) else u(112); it.requestLayout() }
-        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(112) else u(136); it.requestLayout() }
+        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(88) else u(112); dots.layoutParams = it }
+        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(112) else u(136); pager.layoutParams = it }
         val gridH = dh - (if (portrait) u(112) else u(136)) - u(18)
         val cols = if (portrait) 4 else ((dw - u(24)) / u(136)).coerceIn(4, 8)
         val rows = (gridH / u(if (portrait) 132 else 150)).coerceIn(2, 6)
