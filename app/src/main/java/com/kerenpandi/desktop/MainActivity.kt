@@ -688,18 +688,19 @@ class MainActivity : Activity() {
     private lateinit var dots: LinearLayout
 
     private fun appCell(iconSize: Int): LinearLayout = LinearLayout(this).apply {
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x1FFFFFFF)
-        val iv = ImageView(this@MainActivity).apply { tag = "i" }
+        val iv = ImageView(this@MainActivity).apply { tag = "i"; scaleType = ImageView.ScaleType.FIT_CENTER }
         addView(iv, lp(iconSize, iconSize))
         pressScale(this, 0.86f, iv)
-        addView(dtext(14, 0xFFF4F6F9.toInt()).apply {
+        addView(dtext(if (portrait) 13 else 14, 0xFFF4F6F9.toInt()).apply {
             tag = "l"; maxLines = 2; minLines = 1
             ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
             includeFontPadding = false
             setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
-        }, lp(MATCH, WRAP).apply { topMargin = u(8) })
+        }, lp(MATCH, WRAP).apply { topMargin = u(if (portrait) 5 else 8) })
     }
 
     private fun bindAppCell(cell: LinearLayout, item: Any?) {
@@ -737,10 +738,13 @@ class MainActivity : Activity() {
             val v: View = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(u(12), u(18), u(12), 0)
-                val isz = u(62)
+                val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+                val isz = u(if (portrait) 58 else 62)
                 for (r in 0 until pageRows) {
                     val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                    for (c in 0 until pageCols) row.addView(appCell(isz).apply { setPadding(u(4), u(6), u(4), u(6)) }, lp(0, MATCH, 1f))
+                    for (c in 0 until pageCols) row.addView(appCell(isz).apply {
+                        setPadding(u(3), u(if (portrait) 3 else 6), u(3), u(if (portrait) 3 else 6))
+                    }, lp(0, MATCH, 1f))
                     addView(row, lp(MATCH, 0, 1f))
                 }
                 layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
@@ -860,15 +864,36 @@ class MainActivity : Activity() {
         val h = root.height
         val sp = drawer.getChildAt(2)
         val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
-        val dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val dw = if (portrait) {
+            // Keep the drawer clear of the left-side control rail while using the remaining screen width.
+            (w - u(104)).coerceAtLeast(u(260)).coerceAtMost(w - u(24))
+        } else {
+            max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
+        }
         val dh = max(u(260), h - drawerTop - bottomEdge)
-        (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomEdge; drawer.layoutParams = it }
-        (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32); sp.layoutParams = it }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
-        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
-        val gridH = dh - u(136) - u(18)
-        val cols = ((dw - u(24)) / u(136)).coerceIn(4, 8)
-        val rows = (gridH / u(150)).coerceIn(2, 6)
+        (drawer.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
+            if (portrait) {
+                it.gravity = Gravity.BOTTOM or Gravity.START
+                it.leftMargin = insetL + u(88)
+                it.rightMargin = insetR + u(12)
+            } else {
+                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                it.leftMargin = 0; it.rightMargin = 0
+            }
+            drawer.layoutParams = it
+        }
+        (sp.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = if (portrait) dw - u(32) else min(u(524), dw - u(40))
+            it.bottomMargin = if (portrait) u(24) else u(32)
+            sp.layoutParams = it
+        }
+        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(88) else u(112); it.requestLayout() }
+        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(112) else u(136); it.requestLayout() }
+        val gridH = dh - (if (portrait) u(112) else u(136)) - u(18)
+        val cols = if (portrait) 4 else ((dw - u(24)) / u(136)).coerceIn(4, 8)
+        val rows = (gridH / u(if (portrait) 132 else 150)).coerceIn(2, 6)
         if (cols != pageCols || rows != pageRows) {
             pageCols = cols; pageRows = rows
             pager.recycledViewPool.clear()
