@@ -196,6 +196,13 @@ class MainActivity : Activity() {
     private var controller: MediaController? = null
     private var mediaListening = false
     private var mediaChip: FrameLayout? = null
+    private val sysIconCache = HashMap<String, android.graphics.Bitmap>()
+    /** built-in icons rendered with the same mask/size as app icons, so the grid looks uniform */
+    private fun sysIcon(s: SysApp): android.graphics.Bitmap = sysIconCache.getOrPut(s.key) {
+        val size = dp(60).coerceIn(112, 192)
+        val d = androidx.core.content.ContextCompat.getDrawable(this, s.res)!!
+        IconShaper.shapeFlat(d, size, prefs.iconShape)
+    }
     private var lastRebind = 0L
     private val mediaCb = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = updateMedia()
@@ -497,17 +504,17 @@ class MainActivity : Activity() {
         // ---- free desktop grid: icons + Android widgets, drag to move, widgets resizable ----
         val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         val gTop = statusTop + dq(12)
-        val gBottom = if (portrait) h - navBottom - dq(12) else barTop - dq(8)
-        val gW = if (portrait) usableW - dq(104) else usableW - dq(16)
+        val gBottom = barTop - dq(8)
+        val gW = if (portrait) usableW - dq(12) else usableW - dq(16)
         val gH = max(dq(120), gBottom - gTop)
-        val cols = max(4, gW / dq(if (portrait) 78 else 92))
+        val cols = max(4, gW / dq(if (portrait) 84 else 92))
         val rows = max(4, gH / dq(96))
         homeGrid = HomeGrid(this).apply {
             setGrid(cols, rows, gW / cols, gH / rows)
             onChanged = { saveHomePositions() }
         }
         root.addView(homeGrid, flp(WRAP, WRAP).apply {
-            leftMargin = (if (portrait) left + dq(88) else left + dq(8)) + (gW - gW / cols * cols) / 2
+            leftMargin = (if (portrait) left + dq(6) else left + dq(8)) + (gW - gW / cols * cols) / 2
             topMargin = gTop
         })
 
@@ -544,6 +551,16 @@ class MainActivity : Activity() {
         (mediaPanel.layoutParams as FrameLayout.LayoutParams).let {
             it.width = min(dq(340), usableW - dq(16)); it.bottomMargin = panelBottom; it.leftMargin = left + u(30)
         }
+        if (portrait) {
+            listOf<View>(notifPanel, qsPanel, calPanel, mediaPanel).forEach { pv ->
+                (pv.layoutParams as FrameLayout.LayoutParams).let {
+                    it.width = usableW - dq(20)
+                    it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    it.leftMargin = 0; it.rightMargin = 0
+                    pv.layoutParams = it
+                }
+            }
+        }
         buildTaskbar(usableW, barH, barBottom)
         buildHandle()
     }
@@ -563,7 +580,7 @@ class MainActivity : Activity() {
             background = ripple(Color.TRANSPARENT, 16, rippleColor = 0x33FFFFFF)
         }
         val icon = ImageView(this)
-        if (sys != null) icon.setImageResource(sys.res) else icon.setImageBitmap(a!!.icon)
+        if (sys != null) icon.setImageBitmap(sysIcon(sys)) else icon.setImageBitmap(a!!.icon)
         box.addView(icon, lp(isz, isz))
         if (!prefs.desktopLabelsHidden) {
             box.addView(text(11.5f, Color.WHITE, 1).apply {
@@ -699,7 +716,7 @@ class MainActivity : Activity() {
         val iv = ImageView(this@MainActivity).apply { tag = "i"; scaleType = ImageView.ScaleType.FIT_CENTER }
         addView(iv, lp(iconSize, iconSize))
         pressScale(this, 0.86f, iv)
-        addView(dtext(if (portrait) 13 else 14, 0xFFF4F6F9.toInt()).apply {
+        addView(dtext(if (portrait) 12 else 14, 0xFFF4F6F9.toInt()).apply {
             tag = "l"; maxLines = 2; minLines = 1
             ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
             includeFontPadding = false
@@ -718,7 +735,7 @@ class MainActivity : Activity() {
         val tv = cell.findViewWithTag<TextView>("l")
         when (item) {
             is SysApp -> {
-                iv.setImageResource(item.res); tv.text = item.label; cell.contentDescription = item.label
+                iv.setImageBitmap(sysIcon(item)); tv.text = item.label; cell.contentDescription = item.label
                 cell.setOnClickListener { runSys(item) }
                 cell.setOnLongClickListener {
                     popup(cell, listOf(
@@ -741,9 +758,9 @@ class MainActivity : Activity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val v: View = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(u(12), u(18), u(12), 0)
                 val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-                val isz = u(if (portrait) 58 else 62)
+                if (portrait) setPadding(u(8), u(4), u(8), 0) else setPadding(u(12), u(18), u(12), 0)
+                val isz = u(if (portrait) 54 else 62)
                 for (r in 0 until pageRows) {
                     val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
                     for (c in 0 until pageCols) row.addView(appCell(isz).apply {
@@ -777,8 +794,14 @@ class MainActivity : Activity() {
             visibility = View.GONE
             isClickable = true
             elevation = u(12).toFloat()
-            glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
-            roundClip(this, u(32).toFloat())
+            if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
+                // portrait: clearer, deeper glass (less flat grey), brighter rim
+                glass(this, 0x52101826, u(30), 0x47FFFFFF)
+                roundClip(this, u(30).toFloat())
+            } else {
+                glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
+                roundClip(this, u(32).toFloat())
+            }
         }
 
         pageAdapter = PageAdapter()
@@ -868,39 +891,64 @@ class MainActivity : Activity() {
         val h = root.height
         val sp = drawer.getChildAt(2)
         val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-        val bottomEdge = if (portrait) max(navBottom + u(12), imeBottom + u(12))
-            else max(h - drawerBarTop + u(23), imeBottom + u(12))
-        val dw = if (portrait) {
-            // Match the reference: centered glass drawer with clear space around the left rail.
-            (w * 0.60f).toInt().coerceAtLeast(u(260)).coerceAtMost(w - u(40))
-        } else {
-            max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
-        }
+        if (portrait) { layoutDrawerPortrait(w, h, sp); return }
+        val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
+        val dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
         val dh = max(u(260), h - drawerTop - bottomEdge)
         (drawer.layoutParams as FrameLayout.LayoutParams).let {
+            // Landscape keeps the original centered drawer geometry.
             it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
-            if (portrait) {
-                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                it.leftMargin = 0
-                it.rightMargin = 0
-            } else {
-                // Landscape keeps the original centered drawer geometry.
-                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                it.leftMargin = 0
-                it.rightMargin = 0
-            }
+            it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            it.leftMargin = 0; it.rightMargin = 0
             drawer.layoutParams = it
         }
         (sp.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = if (portrait) dw - u(32) else min(u(524), dw - u(40))
-            it.bottomMargin = if (portrait) u(24) else u(32)
+            it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32)
             sp.layoutParams = it
         }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(88) else u(112); dots.layoutParams = it }
-        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = if (portrait) u(112) else u(136); pager.layoutParams = it }
-        val gridH = dh - (if (portrait) u(112) else u(136)) - u(18)
-        val cols = if (portrait) 4 else ((dw - u(24)) / u(136)).coerceIn(4, 8)
-        val rows = (gridH / u(if (portrait) 132 else 150)).coerceIn(2, 6)
+        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
+        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
+        val gridH = dh - u(136) - u(18)
+        val cols = ((dw - u(24)) / u(136)).coerceIn(4, 8)
+        val rows = (gridH / u(150)).coerceIn(2, 6)
+        applyDrawerGrid(cols, rows)
+    }
+
+    /**
+     * Portrait = Android desktop style launcher panel: wide glass sheet sitting right above the
+     * bottom taskbar, search field on top, dense 5-column grid, page dots at the bottom.
+     */
+    private fun layoutDrawerPortrait(w: Int, h: Int, sp: View) {
+        val bottomEdge = max(h - drawerBarTop + u(12), imeBottom + u(12))
+        val dw = w - u(20)
+        val top = statusTop + u(12)
+        val dh = max(u(300), h - top - bottomEdge)
+        (drawer.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
+            it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            it.leftMargin = 0; it.rightMargin = 0
+            drawer.layoutParams = it
+        }
+        val searchH = u(54)
+        (sp.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = dw - u(32); it.height = searchH
+            it.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            it.topMargin = u(16); it.bottomMargin = 0
+            sp.layoutParams = it
+        }
+        val pagerTop = u(16) + searchH + u(10)
+        val pagerBottom = u(36)
+        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(12); dots.layoutParams = it }
+        (pager.layoutParams as FrameLayout.LayoutParams).let {
+            it.topMargin = pagerTop; it.bottomMargin = pagerBottom; pager.layoutParams = it
+        }
+        val gridH = dh - pagerTop - pagerBottom - u(4)
+        val cols = ((dw - u(16)) / u(86)).coerceIn(4, 6)
+        val rows = (gridH / u(116)).coerceIn(3, 8)
+        applyDrawerGrid(cols, rows)
+    }
+
+    private fun applyDrawerGrid(cols: Int, rows: Int) {
         if (cols != pageCols || rows != pageRows) {
             pageCols = cols; pageRows = rows
             pager.recycledViewPool.clear()
@@ -1187,36 +1235,56 @@ class MainActivity : Activity() {
         time.addView(trow, flp(WRAP, MATCH))
 
         if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
-            // Portrait: compact vertical control rail on the upper-left edge.
-            row.orientation = LinearLayout.VERTICAL
-            row.gravity = Gravity.CENTER_HORIZONTAL
-            row.setPadding(u(5), u(7), u(5), u(7))
-            val railGap = u(6)
-            navRow.orientation = LinearLayout.VERTICAL
+            // Portrait: Android-desktop style bottom taskbar — one floating glass bar
+            // [ ≡ ○ ‹ | apps  search  media ......  notif | battery  clock ]
+            val barW = usableW - u(20)
+            val itemH = u(52)
+            fun flat(v: FrameLayout) { v.background = null }
+            listOf(nav, searchChip, notif, battery, gear, time, apps).forEach { flat(it) }
+            // media: compact album-art button only (title/controls live in the media panel)
+            for (i in 1 until mrow.childCount) mrow.getChildAt(i).visibility = View.GONE
+            mrow.setPadding(0, 0, 0, 0); mrow.gravity = Gravity.CENTER
+            track.visibility = View.GONE
+            media.background = null
             navRow.removeAllViews()
             listOf(R.drawable.ic_menu to AccessibilityService.GLOBAL_ACTION_RECENTS,
                 R.drawable.ic_home_circle to AccessibilityService.GLOBAL_ACTION_HOME,
                 R.drawable.ic_back to AccessibilityService.GLOBAL_ACTION_BACK).forEach { (res, act) ->
                 val b = FrameLayout(this)
-                b.addView(iconView(res, 0xFFE9EDF2.toInt()), flp(u(23), u(23), Gravity.CENTER))
-                tap(b, u(8)) { navAction(act) }
-                navRow.addView(b, lp(u(52), u(38)))
+                b.addView(iconView(res, 0xFFE9EDF2.toInt()), flp(u(22), u(22), Gravity.CENTER))
+                tap(b, u(12)) { navAction(act) }
+                navRow.addView(b, lp(u(40), itemH))
             }
-            row.addView(nav, lp(u(60), u(116)))
-            row.addView(searchChip, lp(u(60), u(48)).apply { topMargin = railGap })
-            row.addView(apps, lp(u(60), u(52)).apply { topMargin = railGap })
-            row.addView(notif, lp(u(60), u(48)).apply { topMargin = railGap })
-            row.addView(battery, lp(u(60), u(48)).apply { topMargin = railGap })
-            row.addView(gear, lp(u(60), u(48)).apply { topMargin = railGap })
             trayDate.visibility = View.GONE
-            tcol.setPadding(u(3), 0, u(3), 0)
+            tcol.setPadding(u(6), 0, u(10), 0)
             trow.removeView(collapse)
-            row.addView(time, lp(u(60), u(48)).apply { topMargin = railGap })
-            row.addView(media, lp(u(60), u(64)).apply { topMargin = railGap })
-            taskbar.addView(row, flp(WRAP, WRAP, Gravity.TOP or Gravity.START))
-            root.addView(taskbar, flp(u(72), WRAP).apply {
-                leftMargin = insetL + u(5)
-                topMargin = statusTop + u(12)
+            fun divider() = View(this).apply { setBackgroundColor(0x2EFFFFFF) }
+            val timeSample = if (android.text.format.DateFormat.is24HourFormat(this)) "23:59" else "12:59 PM"
+            val timeW = trayTime.paint.measureText(timeSample).toInt() + u(20)
+            val battW = u(26) + u(5) + trayBattery.paint.measureText("100%").toInt() + u(14)
+            val navW = u(120)
+            val gap = u(4)
+            val fixed = u(12) + navW + u(9) + u(56) + gap + u(46) + gap + u(46) + u(9) + battW + timeW + u(12)
+            val showSearch = fixed <= barW
+            val showNotif = fixed - (if (showSearch) 0 else u(46) + gap) <= barW
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(u(6), 0, u(6), 0)
+            row.addView(nav, lp(navW, itemH))
+            row.addView(divider(), lp(max(1, u(1)), u(24)).apply { leftMargin = u(4); rightMargin = u(4) })
+            row.addView(apps, lp(u(56), itemH))
+            if (showSearch) row.addView(searchChip, lp(u(46), itemH).apply { leftMargin = gap })
+            row.addView(media, lp(u(46), itemH).apply { leftMargin = gap })
+            mediaArt.layoutParams = (mediaArt.layoutParams as LinearLayout.LayoutParams).apply { width = u(34); height = u(34) }
+            row.addView(View(this), lp(0, 1, 1f))
+            if (showNotif) row.addView(notif, lp(u(46), itemH))
+            row.addView(divider(), lp(max(1, u(1)), u(24)).apply { leftMargin = u(4); rightMargin = u(4) })
+            row.addView(battery, lp(battW, itemH))
+            row.addView(time, lp(timeW, itemH))
+            glass(taskbar, 0x8A121A26.toInt(), u(22), 0x40FFFFFF)
+            taskbar.addView(row, flp(MATCH, u(60), Gravity.BOTTOM))
+            root.addView(taskbar, flp(barW, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = barBottom
             })
         } else {
             // Landscape: retain the centered horizontal desktop dock.
@@ -1288,15 +1356,12 @@ class MainActivity : Activity() {
             elevation = u(10).toFloat()
         }
         handle.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) },
-            flp(if (portrait) max(dp(4), u(7)) else u(110), if (portrait) u(110) else max(dp(4), u(7)), Gravity.CENTER))
+            flp(u(if (portrait) 96 else 110), max(dp(4), u(7)), Gravity.CENTER))
         handle.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_UP) setTaskbarHidden(false)
             true
         }
-        if (portrait) root.addView(handle, flp(max(dp(28), u(40)), u(150), Gravity.TOP or Gravity.START).apply {
-            leftMargin = insetL
-            topMargin = statusTop + u(12)
-        }) else root.addView(handle, flp(u(260), max(dp(28), u(40)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
+        root.addView(handle, flp(u(260), max(dp(28), u(40)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
     }
 
     private fun navAction(action: Int) {
@@ -2210,6 +2275,7 @@ class MainActivity : Activity() {
                 if (isDestroyed) return@post
                 apps = list
                 appMap = list.associateBy { it.key }
+                sysIconCache.clear()
                 seedDefaults()
                 filterDrawer()
                 refreshDesktop()
@@ -2346,7 +2412,7 @@ class MainActivity : Activity() {
 
     private fun setTaskbarHidden(hidden: Boolean) {
         prefs.taskbarHidden = hidden
-        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val portrait = false // taskbar sits at the bottom in both orientations
         taskbar.animate().cancel()
         (taskbar.getTag(if (portrait) R.id.spring_tx else R.id.spring_ty) as? SpringAnimation)?.cancel()
         if (hidden) {

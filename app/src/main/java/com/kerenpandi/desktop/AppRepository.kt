@@ -122,6 +122,28 @@ object IconShaper {
         return out
     }
 
+    /**
+     * Flat vector icons (built-in "sys" icons drawn as coloured circles) -> same mask as app icons.
+     * The circle colour is extended to the full tile so every icon ends up the same shape and size.
+     */
+    fun shapeFlat(d: Drawable, size: Int, maskShape: Int = 0): Bitmap {
+        val raw = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, size, size)
+        d.draw(Canvas(raw))
+        val bg = raw.getPixel(size / 2, (size * 0.06f).toInt().coerceAtLeast(1))
+        val tile = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(tile)
+        if (Color.alpha(bg) > 200) c.drawColor(bg) else c.drawColor(Color.WHITE)
+        // glyph slightly smaller so it sits like an adaptive icon foreground
+        val ins = (size * 0.04f).toInt()
+        c.drawBitmap(raw, null, Rect(ins, ins, size - ins, size - ins), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        raw.recycle()
+        val bd = android.graphics.drawable.BitmapDrawable(null as android.content.res.Resources?, tile)
+        val out = shape(bd, size, if (maskShape == 4) 0 else maskShape)
+        tile.recycle()
+        return out
+    }
+
     private fun opaqueCorners(b: Bitmap): Boolean {
         val m = (b.width * 0.12f).toInt()
         val pts = listOf(m to m, b.width - 1 - m to m, m to b.height - 1 - m, b.width - 1 - m to b.height - 1 - m)
