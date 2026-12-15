@@ -495,17 +495,21 @@ class MainActivity : Activity() {
         val barTop = h - barBottom - u(60)
 
         // ---- free desktop grid: icons + Android widgets, drag to move, widgets resizable ----
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         val gTop = statusTop + dq(12)
-        val gBottom = barTop - dq(8)
-        val gW = usableW - dq(16)
+        val gBottom = if (portrait) h - navBottom - dq(12) else barTop - dq(8)
+        val gW = if (portrait) usableW - dq(104) else usableW - dq(16)
         val gH = max(dq(120), gBottom - gTop)
-        val cols = max(4, gW / dq(92))
+        val cols = max(4, gW / dq(if (portrait) 78 else 92))
         val rows = max(4, gH / dq(96))
         homeGrid = HomeGrid(this).apply {
             setGrid(cols, rows, gW / cols, gH / rows)
             onChanged = { saveHomePositions() }
         }
-        root.addView(homeGrid, flp(WRAP, WRAP).apply { leftMargin = left + dq(8) + (gW - gW / cols * cols) / 2; topMargin = gTop })
+        root.addView(homeGrid, flp(WRAP, WRAP).apply {
+            leftMargin = (if (portrait) left + dq(88) else left + dq(8)) + (gW - gW / cols * cols) / 2
+            topMargin = gTop
+        })
 
         // scrim (no darkening, like the reference) closes panels on outside tap
         scrim = View(this).apply {
@@ -863,11 +867,12 @@ class MainActivity : Activity() {
         val w = root.width - insetL - insetR
         val h = root.height
         val sp = drawer.getChildAt(2)
-        val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
         val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val bottomEdge = if (portrait) max(navBottom + u(12), imeBottom + u(12))
+            else max(h - drawerBarTop + u(23), imeBottom + u(12))
         val dw = if (portrait) {
-            // Keep the drawer clear of the left-side control rail while using the remaining screen width.
-            (w - u(104)).coerceAtLeast(u(260)).coerceAtMost(w - u(24))
+            // Match the reference: centered glass drawer with clear space around the left rail.
+            (w * 0.60f).toInt().coerceAtLeast(u(260)).coerceAtMost(w - u(40))
         } else {
             max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
         }
@@ -875,9 +880,9 @@ class MainActivity : Activity() {
         (drawer.layoutParams as FrameLayout.LayoutParams).let {
             it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
             if (portrait) {
-                it.gravity = Gravity.BOTTOM or Gravity.START
-                it.leftMargin = insetL + u(88)
-                it.rightMargin = insetR + u(12)
+                it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                it.leftMargin = 0
+                it.rightMargin = 0
             } else {
                 it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 it.leftMargin = 0; it.rightMargin = 0
@@ -1274,17 +1279,22 @@ class MainActivity : Activity() {
     }
 
     private fun buildHandle() {
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         handle = FrameLayout(this).apply {
             visibility = View.GONE
             contentDescription = "Tampilkan taskbar"
             elevation = u(10).toFloat()
         }
-        handle.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) }, flp(u(110), max(dp(4), u(7)), Gravity.CENTER))
+        handle.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) },
+            flp(if (portrait) max(dp(4), u(7)) else u(110), if (portrait) u(110) else max(dp(4), u(7)), Gravity.CENTER))
         handle.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_UP) setTaskbarHidden(false)
             true
         }
-        root.addView(handle, flp(u(260), max(dp(28), u(40)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
+        if (portrait) root.addView(handle, flp(max(dp(28), u(40)), u(150), Gravity.TOP or Gravity.START).apply {
+            leftMargin = insetL
+            topMargin = statusTop + u(12)
+        }) else root.addView(handle, flp(u(260), max(dp(28), u(40)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
     }
 
     private fun navAction(action: Int) {
@@ -2334,22 +2344,30 @@ class MainActivity : Activity() {
 
     private fun setTaskbarHidden(hidden: Boolean) {
         prefs.taskbarHidden = hidden
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         taskbar.animate().cancel()
-        (taskbar.getTag(R.id.spring_ty) as? SpringAnimation)?.cancel()
+        (taskbar.getTag(if (portrait) R.id.spring_tx else R.id.spring_ty) as? SpringAnimation)?.cancel()
         if (hidden) {
             closeAll()
-            taskbar.animate().translationY((taskbar.height + u(20)).toFloat()).setDuration(180).setInterpolator(accelerate).withLayer()
-                .withEndAction {
-                    taskbar.visibility = View.GONE
-                    handle.visibility = View.VISIBLE
-                    handle.alpha = 0f
-                    handle.animate().alpha(1f).setDuration(150).start()
-                }.start()
+            val distance = if (portrait) taskbar.width + u(20) else taskbar.height + u(20)
+            val anim = taskbar.animate().setDuration(180).setInterpolator(accelerate).withLayer()
+            if (portrait) anim.translationX(-distance.toFloat()) else anim.translationY(distance.toFloat())
+            anim.withEndAction {
+                taskbar.visibility = View.GONE
+                handle.visibility = View.VISIBLE
+                handle.alpha = 0f
+                handle.animate().alpha(1f).setDuration(150).start()
+            }.start()
         } else {
             handle.visibility = View.GONE
             taskbar.visibility = View.VISIBLE
-            taskbar.translationY = u(90).toFloat()
-            spring(taskbar, DynamicAnimation.TRANSLATION_Y, 0f, 380f, 0.72f)
+            if (portrait) {
+                taskbar.translationX = -u(90).toFloat()
+                spring(taskbar, DynamicAnimation.TRANSLATION_X, 0f, 380f, 0.72f)
+            } else {
+                taskbar.translationY = u(90).toFloat()
+                spring(taskbar, DynamicAnimation.TRANSLATION_Y, 0f, 380f, 0.72f)
+            }
         }
     }
 
