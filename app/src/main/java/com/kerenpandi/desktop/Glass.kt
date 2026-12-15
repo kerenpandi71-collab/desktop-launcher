@@ -34,8 +34,17 @@ object WallBlur {
         private set
 
     fun load(ctx: Context) {
-        val d: Drawable? = runCatching { WallpaperManager.getInstance(ctx).drawable }.getOrNull()
+        val wm = WallpaperManager.getInstance(ctx)
+        val d: Drawable? = runCatching { wm.drawable }.getOrNull()
         if (d == null) { bitmap = null; return }
+        try { render(d) } finally {
+            // WallpaperManager keeps the full-resolution wallpaper (~10 MB on a 1080p phone)
+            // cached in our process; we only needed it to build the small blurred copy.
+            runCatching { wm.forgetLoadedWallpaper() }
+        }
+    }
+
+    private fun render(d: Drawable) {
         val iw = (d.intrinsicWidth.takeIf { it > 0 } ?: 540)
         val ih = (d.intrinsicHeight.takeIf { it > 0 } ?: 960)
         val target = 280f
@@ -66,8 +75,8 @@ object WallBlur {
         val r = max(2, w / 12)
         repeat(3) { boxBlur(px, w, h, r) }
         small.setPixels(px, 0, w, 0, 0, w, h)
-        // upscale x3 with bilinear so the GPU sampler stays silky
-        val up = Bitmap.createScaledBitmap(small, w * 3, h * 3, true)
+        // upscale x2 with bilinear: the image is already blurred, so x3 only cost RAM
+        val up = Bitmap.createScaledBitmap(small, w * 2, h * 2, true)
         small.recycle()
         bitmap = up
     }

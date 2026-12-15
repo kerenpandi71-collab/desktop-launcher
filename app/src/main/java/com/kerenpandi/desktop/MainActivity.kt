@@ -167,6 +167,10 @@ class MainActivity : Activity() {
     private lateinit var volume: SliderView
 
     private lateinit var taskbar: FrameLayout
+    /** portrait taskbar: pinned + recently opened apps, Android desktop style */
+    private var taskApps: LinearLayout? = null
+    private var taskAppsMax = 0
+    private var appsButton: View? = null
     private lateinit var handle: FrameLayout
     private lateinit var notifIcon: ImageView
     private lateinit var notifIcon2: ImageView
@@ -299,6 +303,16 @@ class MainActivity : Activity() {
     override fun onStop() {
         runCatching { host.stopListening() }
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // launcher went to background or the system is short on RAM: drop caches that are
+        // cheap to rebuild (system-app icons, recycled drawer pages)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            sysIconCache.clear()
+            if (built) pager.recycledViewPool.clear()
+        }
     }
 
     override fun onResume() {
@@ -484,6 +498,7 @@ class MainActivity : Activity() {
         updateBattery()
         refreshNotifications()
         updateMedia()
+        refreshTaskApps()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
         if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
     }
@@ -716,11 +731,13 @@ class MainActivity : Activity() {
         val iv = ImageView(this@MainActivity).apply { tag = "i"; scaleType = ImageView.ScaleType.FIT_CENTER }
         addView(iv, lp(iconSize, iconSize))
         pressScale(this, 0.86f, iv)
-        addView(dtext(if (portrait) 12 else 14, 0xFFF4F6F9.toInt()).apply {
-            tag = "l"; maxLines = 2; minLines = 1
+        addView(dtext(if (portrait) 12 else 14, if (portrait) Color.WHITE else 0xFFF4F6F9.toInt(), if (portrait) 1 else 0).apply {
+            tag = "l"; maxLines = if (portrait) 1 else 2; minLines = 1
             ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
             includeFontPadding = false
-            setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
+            // portrait: stronger soft shadow so labels stay legible over bright wallpapers
+            if (portrait) setShadowLayer(u(5).toFloat(), 0f, u(1).toFloat(), 0xD9000000.toInt())
+            else setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
         }, lp(MATCH, WRAP).apply { topMargin = u(if (portrait) 5 else 8) })
     }
 
@@ -796,8 +813,8 @@ class MainActivity : Activity() {
             elevation = u(12).toFloat()
             if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
                 // portrait: clearer, deeper glass (less flat grey), brighter rim
-                glass(this, 0x52101826, u(30), 0x47FFFFFF)
-                roundClip(this, u(30).toFloat())
+                glass(this, 0x8C0E1522.toInt(), u(28), 0x47FFFFFF)
+                roundClip(this, u(28).toFloat())
             } else {
                 glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
                 roundClip(this, u(32).toFloat())
@@ -919,32 +936,38 @@ class MainActivity : Activity() {
      * bottom taskbar, search field on top, dense 5-column grid, page dots at the bottom.
      */
     private fun layoutDrawerPortrait(w: Int, h: Int, sp: View) {
-        val bottomEdge = max(h - drawerBarTop + u(12), imeBottom + u(12))
+        // Android desktop style: a compact launcher popup that grows up from the taskbar's
+        // apps button instead of a full-screen sheet. Rows have a fixed height (no stretching),
+        // and the panel is only as tall as its rows, so the desktop stays visible above it.
+        val bottomEdge = max(h - drawerBarTop + u(10), imeBottom + u(12))
         val dw = w - u(20)
-        val top = statusTop + u(12)
-        val dh = max(u(300), h - top - bottomEdge)
+        val maxH = h - (statusTop + u(12)) - bottomEdge
+        val searchH = u(52)
+        val pagerTop = u(14) + searchH + u(8)
+        val pagerBottom = u(30)
+        val cols = ((dw - u(16)) / u(86)).coerceIn(4, 6)
+        val cellH = u(98)
+        val keyboard = imeBottom > u(12)
+        val fitRows = ((maxH - pagerTop - pagerBottom - u(8)) / cellH).coerceAtLeast(1)
+        val cap = if (keyboard) fitRows else min(5, ((maxH * 0.68f).toInt() - pagerTop - pagerBottom) / cellH)
+        val rows = min(fitRows, cap).coerceAtLeast(if (keyboard) 1 else 2)
+        val dh = pagerTop + rows * cellH + pagerBottom + u(8)
         (drawer.layoutParams as FrameLayout.LayoutParams).let {
             it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
             it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             it.leftMargin = 0; it.rightMargin = 0
             drawer.layoutParams = it
         }
-        val searchH = u(54)
         (sp.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = dw - u(32); it.height = searchH
+            it.width = dw - u(28); it.height = searchH
             it.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            it.topMargin = u(16); it.bottomMargin = 0
+            it.topMargin = u(14); it.bottomMargin = 0
             sp.layoutParams = it
         }
-        val pagerTop = u(16) + searchH + u(10)
-        val pagerBottom = u(36)
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(12); dots.layoutParams = it }
+        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(8); dots.layoutParams = it }
         (pager.layoutParams as FrameLayout.LayoutParams).let {
             it.topMargin = pagerTop; it.bottomMargin = pagerBottom; pager.layoutParams = it
         }
-        val gridH = dh - pagerTop - pagerBottom - u(4)
-        val cols = ((dw - u(16)) / u(86)).coerceIn(4, 6)
-        val rows = (gridH / u(116)).coerceIn(3, 8)
         applyDrawerGrid(cols, rows)
     }
 
@@ -1178,6 +1201,7 @@ class MainActivity : Activity() {
             }
             addView(inner, flp(u(44), u(42), Gravity.CENTER))
             tap(this, u(10)) { toggleDrawer() }
+            appsButton = this
             contentDescription = "Aplikasi"
         }
         pressScale(apps, 0.92f)
@@ -1265,8 +1289,13 @@ class MainActivity : Activity() {
             val navW = u(120)
             val gap = u(4)
             val fixed = u(12) + navW + u(9) + u(56) + gap + u(46) + gap + u(46) + u(9) + battW + timeW + u(12)
-            val showSearch = fixed <= barW
-            val showNotif = fixed - (if (showSearch) 0 else u(46) + gap) <= barW
+            // the drawer has its own search field, so the taskbar search button gives its
+            // place to pinned / running apps like the Android desktop taskbar
+            val showSearch = false
+            val fixedNoSearch = fixed - (u(46) + gap)
+            val showNotif = fixedNoSearch <= barW
+            val freeW = barW - fixedNoSearch + (if (showNotif) 0 else u(46)) - u(8)
+            taskAppsMax = (freeW / (u(46) + gap)).coerceIn(0, 8)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             row.setPadding(u(6), 0, u(6), 0)
@@ -1276,7 +1305,13 @@ class MainActivity : Activity() {
             if (showSearch) row.addView(searchChip, lp(u(46), itemH).apply { leftMargin = gap })
             row.addView(media, lp(u(46), itemH).apply { leftMargin = gap })
             mediaArt.layoutParams = (mediaArt.layoutParams as LinearLayout.LayoutParams).apply { width = u(34); height = u(34) }
-            row.addView(View(this), lp(0, 1, 1f))
+            val ta = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                clipChildren = false
+            }
+            taskApps = ta
+            row.addView(ta, lp(0, itemH, 1f).apply { leftMargin = gap })
             if (showNotif) row.addView(notif, lp(u(46), itemH))
             row.addView(divider(), lp(max(1, u(1)), u(24)).apply { leftMargin = u(4); rightMargin = u(4) })
             row.addView(battery, lp(battW, itemH))
@@ -1287,6 +1322,7 @@ class MainActivity : Activity() {
                 bottomMargin = barBottom
             })
         } else {
+            taskApps = null; taskAppsMax = 0
             // Landscape: retain the centered horizontal desktop dock.
             val timeSample = if (android.text.format.DateFormat.is24HourFormat(this)) "23:59" else "12:59 PM"
             val dateSample = SimpleDateFormat("EEE, M/d", Locale.getDefault()).format(Date())
@@ -2280,6 +2316,8 @@ class MainActivity : Activity() {
                 filterDrawer()
                 refreshDesktop()
                 refreshNotifications()
+                running.retainAll(appMap.keys)
+                refreshTaskApps()
             }
         }
     }
@@ -2318,6 +2356,14 @@ class MainActivity : Activity() {
         val lpw = (v.layoutParams as? FrameLayout.LayoutParams)?.width ?: 0
         val pw = if (v.width > 0) v.width.toFloat() else lpw.coerceAtLeast(0).toFloat()
         v.pivotX = if (fromTray) pw else pw / 2f
+        if (v === drawer && resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
+            appsButton?.let { b ->
+                val bl = IntArray(2); b.getLocationInWindow(bl)
+                val dl = IntArray(2); v.getLocationInWindow(dl)
+                val left = if (v.width > 0) dl[0] else (root.width - pw.toInt()) / 2
+                v.pivotX = (bl[0] + b.width / 2 - left).toFloat().coerceIn(0f, pw)
+            }
+        }
         v.pivotY = if (v.height > 0) v.height.toFloat() else dq(400).toFloat()
         // liquid morph: starts slightly squashed, springs into shape
         v.scaleX = 0.9f; v.scaleY = 0.82f
@@ -2441,12 +2487,54 @@ class MainActivity : Activity() {
 
     // ================= menus =================
 
+    private fun togglePinned(key: String) {
+        val p = prefs.pinned
+        prefs.pinned = if (key in p) p - key else p + key
+        refreshTaskApps()
+    }
+
+    /** Fill the portrait taskbar with pinned apps first, then apps opened this session. */
+    private fun refreshTaskApps() {
+        val box = taskApps ?: return
+        box.removeAllViews()
+        if (taskAppsMax <= 0 || appMap.isEmpty()) return
+        val pinned = prefs.pinned.filter { it in appMap }
+        val recent = running.toList().asReversed().filter { it in appMap && it !in pinned }
+        val keys = (pinned + recent).take(taskAppsMax)
+        val gap = u(4)
+        keys.forEachIndexed { i, key ->
+            val a = appMap[key] ?: return@forEachIndexed
+            val cell = FrameLayout(this).apply { clipChildren = false; contentDescription = a.label }
+            val iv = ImageView(this).apply { setImageBitmap(a.icon); scaleType = ImageView.ScaleType.FIT_CENTER }
+            cell.addView(iv, flp(u(36), u(36), Gravity.CENTER).apply { bottomMargin = u(4) })
+            if (key in running) {
+                // running indicator: short pill under the icon
+                cell.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) },
+                    flp(u(12), max(2, u(4)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(3) })
+            }
+            tap(cell, u(12)) { launch(a, iv, false) }
+            cell.setOnLongClickListener {
+                popup(cell, listOf(
+                    "Buka" to { launch(a, iv, false) },
+                    "Buka di jendela" to { launch(a, iv, true) },
+                    (if (key in prefs.pinned) "Lepas dari taskbar" else "Sematkan ke taskbar") to { togglePinned(key) },
+                    "Info aplikasi" to {
+                        openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
+                    },
+                )); true
+            }
+            box.addView(cell, lp(u(46), MATCH).apply { if (i > 0) leftMargin = gap })
+        }
+    }
+
     private fun appMenu(a: AppInfo, anchor: View) {
         val desk = prefs.desktop()
-        popup(anchor, listOf(
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        popup(anchor, listOfNotNull<Pair<String, () -> Unit>>(
             "Buka" to { launch(a, anchor, false) },
             "Buka di jendela" to { launch(a, anchor, true) },
             (if (a.key in desk) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(a.key) },
+            if (portrait) ((if (a.key in prefs.pinned) "Lepas dari taskbar" else "Sematkan ke taskbar") to { togglePinned(a.key) }) else null,
             "Info aplikasi" to {
                 openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
             },
@@ -2724,7 +2812,7 @@ class MainActivity : Activity() {
             Sh.run("${enable}am start -n $comp --windowingMode 5 --display ${currentDisplayId()} -f 0x10000000") { out ->
                 if (out == null || out.contains("Error")) launch(a, v, false)
             }
-            prefs.addRecent(a.key); running.add(a.key); closeAll()
+            prefs.addRecent(a.key); running.remove(a.key); running.add(a.key); closeAll(); refreshTaskApps()
             return
         }
         if (windowed && !freeformEnabled()) {
@@ -2759,8 +2847,9 @@ class MainActivity : Activity() {
         try {
             startActivity(intent, opts.toBundle())
             prefs.addRecent(a.key)
-            running.add(a.key)
+            running.remove(a.key); running.add(a.key)
             closeAll()
+            refreshTaskApps()
         } catch (e: Exception) {
             toast("Gagal membuka ${a.label}")
         }
