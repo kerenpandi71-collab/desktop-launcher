@@ -31,6 +31,12 @@ class Prefs(private val ctx: Context) {
     var useShizuku: Boolean
         get() = bool("use_shizuku", true)
         set(v) = setBool("use_shizuku", v)
+    var parallax: Boolean
+        get() = bool("parallax_3d", true)
+        set(v) = setBool("parallax_3d", v)
+    var launch3d: Boolean
+        get() = bool("launch_3d", true)
+        set(v) = setBool("launch_3d", v)
     var desktopLabelsHidden: Boolean
         get() = bool("desk_labels_hidden", false)
         set(v) = setBool("desk_labels_hidden", v)

@@ -32,12 +32,21 @@ import kotlin.math.roundToInt
 object WallBlur {
     @Volatile var bitmap: Bitmap? = null
         private set
+    /** sharp copy for the 3D parallax wallpaper layer (portrait), null when unused */
+    @Volatile var sharp: Bitmap? = null
+        private set
 
-    fun load(ctx: Context) {
+    fun dropSharp() { sharp = null }
+
+    fun load(ctx: Context, withSharp: Boolean = false) {
         val wm = WallpaperManager.getInstance(ctx)
         val d: Drawable? = runCatching { wm.drawable }.getOrNull()
-        if (d == null) { bitmap = null; return }
-        try { render(d) } finally {
+        if (d == null) { bitmap = null; sharp = null; return }
+        try {
+            render(d)
+            // live wallpapers can't be redrawn by us: keep the system one there
+            sharp = if (withSharp && wm.wallpaperInfo == null) runCatching { renderSharp(ctx, d) }.getOrNull() else null
+        } finally {
             // WallpaperManager keeps the full-resolution wallpaper (~10 MB on a 1080p phone)
             // cached in our process; we only needed it to build the small blurred copy.
             runCatching { wm.forgetLoadedWallpaper() }
@@ -79,6 +88,26 @@ object WallBlur {
         val up = Bitmap.createScaledBitmap(small, w * 2, h * 2, true)
         small.recycle()
         bitmap = up
+    }
+
+    /** screen-sized (+15% parallax margin) copy, never larger than the source */
+    private fun renderSharp(ctx: Context, d: Drawable): Bitmap {
+        val dm = ctx.resources.displayMetrics
+        val sw = min(dm.widthPixels, dm.heightPixels)
+        val sh = max(dm.widthPixels, dm.heightPixels) + (48 * dm.density).toInt()
+        val iw = (d.intrinsicWidth.takeIf { it > 0 } ?: sw)
+        val ih = (d.intrinsicHeight.takeIf { it > 0 } ?: sh)
+        val s = min(1f, max(sw * 1.15f / iw, sh * 1.15f / ih))
+        val w = max(8, (iw * s).roundToInt())
+        val h = max(8, (ih * s).roundToInt())
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        if (d is BitmapDrawable && d.bitmap != null) {
+            c.drawBitmap(d.bitmap, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+        } else {
+            d.setBounds(0, 0, w, h); d.draw(c)
+        }
+        return out
     }
 
     private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
@@ -145,6 +174,10 @@ class GlassDrawable(
     private var rimShader: Shader? = null
     private var lensW = 0f
 
+    init { Parallax.register(this) }
+
+    fun invalidateIfShown() { if (host.isShown) invalidateSelf() }
+
     override fun onBoundsChange(b: Rect) {
         super.onBoundsChange(b)
         if (b.isEmpty) return
@@ -187,10 +220,10 @@ class GlassDrawable(
             val sw = host.rootView.width.takeIf { it > 0 } ?: dm.widthPixels
             val sh = host.rootView.height.takeIf { it > 0 } ?: dm.heightPixels
             val scale = max(sw / bmp.width.toFloat(), sh / bmp.height.toFloat())
-            val ox = (sw - bmp.width * scale) / 2f - (loc[0] - host.translationX)
-            val oy = (sh - bmp.height * scale) / 2f - (loc[1] - host.translationY)
             shaderM.setScale(scale, scale)
-            shaderM.postTranslate(b.left + ox, b.top + oy)
+            shaderM.postTranslate((sw - bmp.width * scale) / 2f, (sh - bmp.height * scale) / 2f)
+            Parallax.apply(shaderM, sw, sh)
+            shaderM.postTranslate(b.left - (loc[0] - host.translationX), b.top - (loc[1] - host.translationY))
             shader!!.setLocalMatrix(shaderM)
             p.shader = shader
             p.color = Color.WHITE

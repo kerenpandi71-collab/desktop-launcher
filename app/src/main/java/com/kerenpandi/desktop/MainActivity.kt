@@ -163,6 +163,16 @@ class MainActivity : Activity() {
     /** built-in widgets currently on the desktop (refreshed by clock / battery / media updates) */
     private val launcherWidgets = ArrayList<LauncherWidget>()
     private var widgetSheet: View? = null
+    /** 3D: tilt parallax wallpaper (portrait) */
+    private var wallView: ParallaxWallView? = null
+    private var tilt: TiltSensor? = null
+    private var tiltX = 0f
+    private var tiltY = 0f
+    /** 3D: desktop receded behind a launching app */
+    private var receded = false
+    private var poppedIcon: java.lang.ref.WeakReference<View>? = null
+    /** sharp wallpaper copy already requested (live wallpapers never get one: don't loop) */
+    private var sharpRequested = false
 
     private lateinit var scrim: View
     private lateinit var drawer: FrameLayout
@@ -344,10 +354,13 @@ class MainActivity : Activity() {
         setupMedia()
         if (Sh.granted() && !getSharedPreferences("desktop", MODE_PRIVATE).getBoolean("sh_auto", false)) shizukuAutoGrant(false)
         if (WallBlur.bitmap == null && Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) loadBlur()
+        updateParallax()
+        launchDepthIn(true)
     }
 
     override fun onPause() {
         resumed = false
+        tilt?.stop()
         super.onPause()
     }
 
@@ -372,6 +385,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        tilt?.stop()
+        Parallax.reset()
         NotifService.listener = null
         NotifService.onPosted = null
         Sh.onChanged = null
@@ -522,12 +537,19 @@ class MainActivity : Activity() {
         refreshTaskApps()
         if (prefs.taskbarHidden) { taskbar.visibility = View.GONE; handle.visibility = View.VISIBLE }
         if (drawerOpen) { drawer.visibility = View.VISIBLE; scrim.visibility = View.VISIBLE; scrim.alpha = 1f }
+        receded = false
+        updateParallax()
     }
 
     private fun buildUi(w: Int, h: Int) {
         val left = insetL
         val right = insetR
         val usableW = w - left - right
+
+        wallView = null
+        if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && prefs.parallax) {
+            wallView = ParallaxWallView(this).also { root.addView(it, flp(MATCH, MATCH)) }
+        }
 
         val homeTouch = View(this)
         root.addView(homeTouch, flp(MATCH, MATCH))
@@ -925,6 +947,118 @@ class MainActivity : Activity() {
         prefs.savePositions(m)
         goToPage(page)
         renderHome()
+    }
+
+    // ---------- 3D: tilt parallax ----------
+
+    private fun parallaxOn() = built && prefs.parallax &&
+        resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    /** start / stop the tilt sensor and the launcher-drawn wallpaper for the current state */
+    private fun updateParallax() {
+        val on = parallaxOn()
+        val wall = wallView
+        val sharpOk = on && wall != null && WallBlur.sharp != null
+        if (on && wall != null && WallBlur.sharp == null && WallBlur.bitmap != null && !sharpRequested) {
+            sharpRequested = true
+            loadBlur() // need the sharp copy
+        }
+        if (sharpOk) {
+            val maxPx = dq(14).toFloat()
+            Parallax.zoom = 1f + 2f * maxPx / max(1, min(root.width, root.height)) + 0.02f
+            Parallax.active = true
+            wall!!.visibility = View.VISIBLE
+        } else {
+            Parallax.reset()
+            wall?.visibility = View.GONE
+        }
+        if (on && resumed) {
+            if (tilt == null) tilt = TiltSensor(this) { x, y -> onTilt(x, y) }
+            tilt?.start()
+        } else {
+            tilt?.stop()
+            if (tiltX != 0f || tiltY != 0f) onTilt(0f, 0f)
+        }
+    }
+
+    private fun onTilt(x: Float, y: Float) {
+        if (!built) return
+        tiltX = x; tiltY = y
+        // wallpaper sits "deep" behind the screen, icons / widgets float slightly above it
+        if (Parallax.active) {
+            val maxPx = dq(14).toFloat()
+            Parallax.dx = x * maxPx
+            Parallax.dy = -y * maxPx
+            wallView?.invalidate()
+        }
+        val fg = dq(5).toFloat()
+        val editing = homeGrids.any { it.editMode }
+        val fx = if (editing) 0f else -x * fg
+        val fy = if (editing) 0f else y * fg
+        homeGrids.forEach { it.translationX = fx; it.translationY = fy }
+        Parallax.refreshGlass()
+    }
+
+    /** 3D options (portrait only: landscape stays as it was) */
+    private fun threeDMenu(): List<Pair<String, () -> Unit>> =
+        if (resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) emptyList() else listOf<Pair<String, () -> Unit>>(
+            (if (prefs.parallax) "Matikan wallpaper 3D" else "Nyalakan wallpaper 3D") to { toggleParallax() },
+            (if (prefs.launch3d) "Matikan animasi buka 3D" else "Nyalakan animasi buka 3D") to { prefs.launch3d = !prefs.launch3d },
+        )
+
+    private fun toggleParallax() {
+        prefs.parallax = !prefs.parallax
+        if (!prefs.parallax) WallBlur.dropSharp()
+        toast(if (prefs.parallax) "Wallpaper 3D aktif, miringkan HP" else "Wallpaper 3D dimatikan")
+        if (prefs.parallax) {
+            if (WallBlur.bitmap == null) { enableGlass(); return }
+            sharpRequested = true
+            loadBlur() // reloads with the sharp copy, then rebuilds
+        } else { lastSig = ""; scheduleBuild() }
+    }
+
+    // ---------- 3D: app launch ----------
+
+    /** desktop tilts back into the screen while the app zooms out of its icon */
+    private fun launchDepthOut(v: View?) {
+        if (!built || !prefs.launch3d || resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) return
+        val d = resources.displayMetrics.density
+        val pg = homePager
+        pg.animate().cancel()
+        pg.cameraDistance = 9000 * d
+        pg.pivotX = (curHomePage + 0.5f) * root.width
+        pg.pivotY = root.height * 0.6f
+        pg.animate().scaleX(0.84f).scaleY(0.84f).rotationX(12f).alpha(0.3f)
+            .setDuration(300).setInterpolator(DecelerateInterpolator(1.8f)).start()
+        homeDots?.animate()?.alpha(0f)?.setDuration(150)?.start()
+        if (v != null && v.isShown) {
+            v.animate().cancel()
+            v.animate().scaleX(1.2f).scaleY(1.2f).translationZ(dq(14).toFloat()).setDuration(180)
+                .setInterpolator(DecelerateInterpolator()).start()
+            poppedIcon = java.lang.ref.WeakReference(v)
+        }
+        receded = true
+        // the app didn't cover us (e.g. it closed instantly): come back on our own
+        main.postDelayed({ if (receded && resumed) launchDepthIn(true) }, 1500)
+    }
+
+    /** back home: the desktop flies forward out of the depth with a soft overshoot */
+    private fun launchDepthIn(animate: Boolean) {
+        if (!receded || !built) return
+        receded = false
+        poppedIcon?.get()?.let { it.animate().cancel(); it.scaleX = 1f; it.scaleY = 1f; it.translationZ = 0f }
+        poppedIcon = null
+        val pg = homePager
+        pg.animate().cancel()
+        if (animate) {
+            pg.scaleX = 0.84f; pg.scaleY = 0.84f; pg.rotationX = 12f; pg.alpha = 0.3f
+            pg.animate().scaleX(1f).scaleY(1f).rotationX(0f).alpha(1f)
+                .setDuration(480).setInterpolator(OvershootInterpolator(1.1f)).start()
+            homeDots?.animate()?.alpha(1f)?.setDuration(300)?.start()
+        } else {
+            pg.scaleX = 1f; pg.scaleY = 1f; pg.rotationX = 0f; pg.alpha = 1f
+            homeDots?.alpha = 1f
+        }
     }
 
     // ---------- built-in widgets ----------
@@ -2064,7 +2198,7 @@ class MainActivity : Activity() {
 
     private fun loadBlur() {
         io.execute {
-            runCatching { WallBlur.load(applicationContext) }
+            runCatching { WallBlur.load(applicationContext, prefs.parallax) }
             main.post { if (built && !isDestroyed && WallBlur.bitmap != null) { lastSig = ""; scheduleBuild() } }
         }
     }
@@ -2947,7 +3081,7 @@ class MainActivity : Activity() {
     }
 
     private fun homeMenu(x: Int, y: Int) {
-        popupAt(x, y, 0, listOf(
+        popupAt(x, y, 0, listOf<Pair<String, () -> Unit>>(
             "Atur posisi ikon & widget" to { enterEditMode() },
             "Tambah widget" to { pickWidget() },
             "Ukuran UI (${(prefs.uiScale * 100).roundToInt()}%)" to { pickUiScale() },
@@ -2955,6 +3089,7 @@ class MainActivity : Activity() {
             "Efek kaca (blur wallpaper)" to { enableGlass() },
             "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
+        ) + threeDMenu() + listOf<Pair<String, () -> Unit>>(
             (if (prefs.desktopLabelsHidden) "Tampilkan label ikon" else "Sembunyikan label ikon") to { closeAll(); prefs.desktopLabelsHidden = !prefs.desktopLabelsHidden; renderHome() },
             (if (prefs.hideStatusBar) "Tampilkan status bar" else "Sembunyikan status bar") to { prefs.hideStatusBar = !prefs.hideStatusBar; applySystemBars() },
             (if (prefs.headsUp) "Matikan pop-up notifikasi" else "Nyalakan pop-up notifikasi") to { prefs.headsUp = !prefs.headsUp },
@@ -3246,12 +3381,14 @@ class MainActivity : Activity() {
             intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
         try {
+            if (!windowed) launchDepthOut(v)
             startActivity(intent, opts.toBundle())
             prefs.addRecent(a.key)
             running.remove(a.key); running.add(a.key)
             closeAll()
             refreshTaskApps()
         } catch (e: Exception) {
+            launchDepthIn(false)
             toast("Gagal membuka ${a.label}")
         }
     }
