@@ -64,7 +64,16 @@ class Prefs(private val ctx: Context) {
     fun widgets(): List<String> { migrate(); return get("widgets$orientationSuffix") }
     fun setWidgets(v: List<String>) { migrate(); put("widgets$orientationSuffix", v.distinct()) }
 
-    /** cell positions: id -> [cx, cy, sx, sy] */
+    /** built-in launcher widgets on the desktop: "type:n" */
+    fun launcherWidgets(): List<String> = get("lw$orientationSuffix")
+    fun setLauncherWidgets(v: List<String>) = put("lw$orientationSuffix", v.distinct())
+
+    /** last desktop page shown (portrait has several pages) */
+    var homePage: Int
+        get() = sp.getInt("home_page$orientationSuffix", 0)
+        set(v) = sp.edit().putInt("home_page$orientationSuffix", v).apply()
+
+    /** cell positions: id -> [cx, cy, sx, sy, page] (older entries have no page = page 0) */
     fun positions(): MutableMap<String, IntArray> {
         val raw = sp.getString("pos$orientationSuffix", "") ?: ""
         val m = LinkedHashMap<String, IntArray>()
@@ -72,7 +81,8 @@ class Prefs(private val ctx: Context) {
             val i = e.lastIndexOf('=')
             if (i <= 0) return@forEach
             val v = e.substring(i + 1).split(",").mapNotNull { it.toIntOrNull() }
-            if (v.size == 4) m[e.substring(0, i)] = v.toIntArray()
+            if (v.size == 4) m[e.substring(0, i)] = (v + 0).toIntArray()
+            else if (v.size >= 5) m[e.substring(0, i)] = v.take(5).toIntArray()
         }
         return m
     }

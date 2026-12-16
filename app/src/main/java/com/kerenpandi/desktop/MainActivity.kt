@@ -58,6 +58,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.VelocityTracker
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
@@ -108,6 +109,7 @@ class MainActivity : Activity() {
     private val REQ_BIND = 41
     private val REQ_CONFIG = 42
     private val REQ_STORAGE = 43
+    private val HOME_PAGES = 4
 
     private val sysApps = listOf(
         SysApp("mirroring", "Mirroring", R.drawable.sys_mirroring),
@@ -145,7 +147,22 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private var built = false
+    /** grid of the desktop page currently shown */
     private lateinit var homeGrid: HomeGrid
+    /** all desktop pages (portrait: 4, landscape: 1) */
+    private var homeGrids: List<HomeGrid> = emptyList()
+    private lateinit var homePager: HomePager
+    private var homeDots: LinearLayout? = null
+    private var curHomePage = 0
+    private var homeGd: GestureDetector? = null
+    private var pageDrag = false
+    private var pageDownX = 0f
+    private var pageDownY = 0f
+    private var pageStartTx = 0f
+    private var pageVt: VelocityTracker? = null
+    /** built-in widgets currently on the desktop (refreshed by clock / battery / media updates) */
+    private val launcherWidgets = ArrayList<LauncherWidget>()
+    private var widgetSheet: View? = null
 
     private lateinit var scrim: View
     private lateinit var drawer: FrameLayout
@@ -341,8 +358,12 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // launcher already on top (home pressed on the desktop): the intent is not "brought to front"
+        val wasHome = built && (intent.flags and Intent.FLAG_ACTIVITY_BROUGHT_TO_FRONT) == 0 &&
+            drawer.visibility != View.VISIBLE && widgetSheet == null && !homeGrid.editMode
         closeAll()
         exitEditMode()
+        if (wasHome && homeGrids.size > 1) goToPage(0)
     }
 
     @Deprecated("Deprecated in Java")
@@ -519,19 +540,41 @@ class MainActivity : Activity() {
         // ---- free desktop grid: icons + Android widgets, drag to move, widgets resizable ----
         val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         val gTop = statusTop + dq(12)
-        val gBottom = barTop - dq(8)
+        val pageCount = if (portrait) HOME_PAGES else 1
+        // portrait leaves a little room above the taskbar for the page dots
+        val gBottom = barTop - dq(if (portrait) 22 else 8)
         val gW = if (portrait) usableW - dq(12) else usableW - dq(16)
         val gH = max(dq(120), gBottom - gTop)
         val cols = max(4, gW / dq(if (portrait) 84 else 92))
         val rows = max(4, gH / dq(96))
-        homeGrid = HomeGrid(this).apply {
-            setGrid(cols, rows, gW / cols, gH / rows)
-            onChanged = { saveHomePositions() }
+        homePager = HomePager(this).apply {
+            pages = pageCount
+            onDragStart = { x, y -> beginPageDrag(x, y) }
+            onTouch = { e -> homeTouchEvent(e) }
         }
-        root.addView(homeGrid, flp(WRAP, WRAP).apply {
-            leftMargin = (if (portrait) left + dq(6) else left + dq(8)) + (gW - gW / cols * cols) / 2
-            topMargin = gTop
-        })
+        root.addView(homePager, flp(w * pageCount, MATCH))
+        homeGrids = (0 until pageCount).map { i ->
+            HomeGrid(this).apply {
+                setGrid(cols, rows, gW / cols, gH / rows)
+                onChanged = { saveHomePositions() }
+                if (pageCount > 1) onEdgeDrop = { v, dir -> edgeDrop(v, i, dir) }
+                homePager.addView(this, flp(WRAP, WRAP).apply {
+                    leftMargin = i * w + (if (portrait) left + dq(6) else left + dq(8)) + (gW - gW / cols * cols) / 2
+                    topMargin = gTop
+                })
+            }
+        }
+        curHomePage = if (pageCount > 1) prefs.homePage.coerceIn(0, pageCount - 1) else 0
+        homeGrid = homeGrids[curHomePage]
+        homePager.translationX = -curHomePage * w.toFloat()
+        homeGrids.forEachIndexed { i, g -> g.visibility = if (i == curHomePage) View.VISIBLE else View.INVISIBLE }
+        homeDots = null
+        if (pageCount > 1) {
+            val dotsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            root.addView(dotsRow, flp(MATCH, dq(18), Gravity.BOTTOM).apply { bottomMargin = h - barTop + dq(3) })
+            homeDots = dotsRow
+            updateHomeDots()
+        }
 
         // scrim (no darkening, like the reference) closes panels on outside tap
         scrim = View(this).apply {
@@ -582,11 +625,11 @@ class MainActivity : Activity() {
 
     // ---------- desktop ----------
 
-    private fun iconCell(key: String): View? {
+    private fun iconCell(key: String, g: HomeGrid): View? {
         val sys = sysApps.firstOrNull { it.key == key }
         val a = appMap[key]
         if (sys == null && a == null) return null
-        val cw = homeGrid.cellW
+        val cw = g.cellW
         val isz = min(dq(54), (cw * 0.62f).toInt())
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -607,7 +650,7 @@ class MainActivity : Activity() {
             }, lp(MATCH, WRAP).apply { topMargin = dq(5) })
         }
         box.contentDescription = sys?.label ?: a!!.label
-        homeGrid.makeDraggable(box,
+        g.makeDraggable(box,
             onClick = { if (sys != null) runSys(sys) else launch(a!!, icon, false) },
             onMenu = { v ->
                 val items = mutableListOf<Pair<String, () -> Unit>>()
@@ -617,6 +660,7 @@ class MainActivity : Activity() {
                 }
                 items += "Hapus dari desktop" to { prefs.setDesktop(prefs.desktop() - key); renderHome() }
                 items += "Atur posisi (mode edit)" to { enterEditMode() }
+                if (homeGrids.size > 1) items += "Pindah ke halaman lain" to { pickPageFor("a:$key", v) }
                 if (a != null) items += "Info aplikasi" to {
                     openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
                 }
@@ -628,48 +672,75 @@ class MainActivity : Activity() {
     private fun refreshDesktop() = renderHome()
     private fun renderWidgets() = renderHome()
 
-    /** rebuild desktop grid from prefs */
+    /** rebuild the desktop pages from prefs */
     private fun renderHome() {
         if (!built) return
-        homeGrid.endEdit()
-        homeGrid.removeAllViews()
+        homeGrids.forEach { it.endEdit(); it.removeAllViews() }
+        launcherWidgets.clear()
+        val n = homeGrids.size
         val pos = prefs.positions()
-        val pending = mutableListOf<Pair<View, HomeGrid.LP>>()
-        fun place(v: View, id: String, defSx: Int, defSy: Int) {
+        val pending = mutableListOf<Pair<HomeGrid.LP, (HomeGrid) -> View?>>()
+        fun place(id: String, defSx: Int, defSy: Int, make: (HomeGrid) -> View?) {
             val p = pos[id]
-            val sx = (p?.get(2) ?: defSx).coerceIn(1, homeGrid.cols)
-            val sy = (p?.get(3) ?: defSy).coerceIn(1, homeGrid.rows)
-            if (p != null && homeGrid.isFree(p[0], p[1], sx, sy, null)) {
-                homeGrid.addView(v, HomeGrid.LP(p[0], p[1], sx, sy, id))
-            } else pending += v to HomeGrid.LP(p?.get(0) ?: 0, p?.get(1) ?: 0, sx, sy, id)
+            val page = (p?.getOrNull(4) ?: curHomePage).coerceIn(0, n - 1)
+            val g = homeGrids[page]
+            val sx = (p?.get(2) ?: defSx).coerceIn(1, g.cols)
+            val sy = (p?.get(3) ?: defSy).coerceIn(1, g.rows)
+            if (p != null && g.isFree(p[0], p[1], sx, sy, null)) {
+                make(g)?.let { g.addView(it, HomeGrid.LP(p[0], p[1], sx, sy, id)) }
+            } else pending += HomeGrid.LP(p?.get(0) ?: 0, p?.get(1) ?: 0, sx, sy, id).also { it.dl = page } to make
         }
         // widgets first (bigger), then icons
         prefs.widgets().mapNotNull { it.toIntOrNull() }.forEach { wid ->
             val info = awm.getAppWidgetInfo(wid) ?: return@forEach
             val hv = runCatching { host.createView(applicationContext, wid, info) }.getOrNull() ?: return@forEach
-            val box = WidgetBox(this, homeGrid) { removeWidget(wid) }
-            box.addView(hv, flp(MATCH, MATCH).apply { setMargins(dq(4), dq(4), dq(4), dq(4)) })
             val sx = kotlin.math.ceil((info.minWidth + dq(8)).toFloat() / homeGrid.cellW).toInt().coerceIn(1, homeGrid.cols)
             val sy = kotlin.math.ceil((info.minHeight + dq(8)).toFloat() / homeGrid.cellH).toInt().coerceIn(1, homeGrid.rows)
-            place(box, "w:$wid", max(min(2, homeGrid.cols), sx), sy)
+            place("w:$wid", max(min(2, homeGrid.cols), sx), sy) { g ->
+                (hv.parent as? ViewGroup)?.removeView(hv)
+                WidgetBox(this, g) { removeWidget(wid) }.apply {
+                    addView(hv, flp(MATCH, MATCH).apply { setMargins(dq(4), dq(4), dq(4), dq(4)) })
+                }
+            }
+        }
+        prefs.launcherWidgets().forEach { id ->
+            val type = id.substringBefore(':')
+            if (LauncherWidgets.create(this, type) == null) return@forEach
+            val sz = LauncherWidgets.size(type)
+            place("l:$id", sz[0], sz[1]) { g -> launcherWidgetBox(id, type, g) }
         }
         prefs.desktop().filter { it.startsWith("sys:") || appMap.containsKey(it) }.forEach { key ->
-            iconCell(key)?.let { place(it, "a:$key", 1, 1) }
+            place("a:$key", 1, 1) { g -> iconCell(key, g) }
         }
-        pending.forEach { (v, lp) ->
-            var free = homeGrid.findFree(lp.sx, lp.sy, lp.cx, lp.cy)
-            if (free == null) { free = homeGrid.findFree(1, 1, lp.cx, lp.cy); if (free != null) { lp.sx = 1; lp.sy = 1 } }
-            if (free != null) { lp.cx = free[0]; lp.cy = free[1]; homeGrid.addView(v, lp) }
+        pending.forEach { (lp, make) ->
+            // preferred page first, then the others
+            val want = lp.dl; lp.dl = 0
+            val order = listOf(want) + (0 until n).filter { it != want }
+            for (page in order) {
+                val g = homeGrids[page]
+                lp.sx = lp.sx.coerceAtMost(g.cols); lp.sy = lp.sy.coerceAtMost(g.rows)
+                var free = g.findFree(lp.sx, lp.sy, lp.cx, lp.cy)
+                if (free == null && page == order.last()) { free = g.findFree(1, 1, lp.cx, lp.cy); if (free != null) { lp.sx = 1; lp.sy = 1 } }
+                if (free != null) {
+                    lp.cx = free[0]; lp.cy = free[1]
+                    make(g)?.let { g.addView(it, lp) }
+                    break
+                }
+            }
         }
+        if (homeGrid.editMode) homeGrids.forEach { g -> for (i in 0 until g.childCount) { g.getChildAt(i).scaleX = 0.94f; g.getChildAt(i).scaleY = 0.94f } }
         saveHomePositions()
+        bindLauncherWidgets()
     }
 
     private fun saveHomePositions() {
         if (!built) return
         val m = prefs.positions()
-        for (i in 0 until homeGrid.childCount) {
-            val lp = homeGrid.getChildAt(i).layoutParams as? HomeGrid.LP ?: continue
-            m[lp.id] = intArrayOf(lp.cx, lp.cy, lp.sx, lp.sy)
+        homeGrids.forEachIndexed { page, g ->
+            for (i in 0 until g.childCount) {
+                val lp = g.getChildAt(i).layoutParams as? HomeGrid.LP ?: continue
+                m[lp.id] = intArrayOf(lp.cx, lp.cy, lp.sx, lp.sy, page)
+            }
         }
         prefs.savePositions(m)
         updateWidgetSizes()
@@ -678,8 +749,8 @@ class MainActivity : Activity() {
     /** tell each widget its real size in dp so it can adapt its layout */
     private fun updateWidgetSizes() {
         val dens = resources.displayMetrics.density
-        for (i in 0 until homeGrid.childCount) {
-            val box = homeGrid.getChildAt(i) as? WidgetBox ?: continue
+        for (g in homeGrids) for (i in 0 until g.childCount) {
+            val box = g.getChildAt(i) as? WidgetBox ?: continue
             val lp = box.layoutParams as HomeGrid.LP
             val hv = box.getChildAt(0) as? android.appwidget.AppWidgetHostView ?: continue
             val wDp = ((lp.sx * homeGrid.cellW - dq(8)) / dens).toInt()
@@ -709,7 +780,331 @@ class MainActivity : Activity() {
                 return false
             }
         })
-        v.setOnTouchListener { _, e -> gd.onTouchEvent(e) }
+        homeGd = gd
+        v.setOnTouchListener { _, e -> homeTouchEvent(e) }
+    }
+
+    // ---------- desktop pages ----------
+
+    /** empty-area touches on the desktop: horizontal drag pages, everything else goes to the gestures */
+    private fun homeTouchEvent(e: MotionEvent): Boolean {
+        val gd = homeGd ?: return false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { pageDrag = false; pageDownX = e.rawX; pageDownY = e.rawY }
+        if (!pageDrag && homeGrids.size > 1 && e.actionMasked == MotionEvent.ACTION_MOVE) {
+            val dx = e.rawX - pageDownX; val dy = e.rawY - pageDownY
+            val slop = ViewConfiguration.get(this).scaledTouchSlop
+            if (abs(dx) > slop && abs(dx) > abs(dy) * 1.3f) {
+                val cancel = MotionEvent.obtain(e); cancel.action = MotionEvent.ACTION_CANCEL
+                gd.onTouchEvent(cancel); cancel.recycle()
+                beginPageDrag(pageDownX, pageDownY)
+            }
+        }
+        if (pageDrag) { pageDragEvent(e); return true }
+        return gd.onTouchEvent(e)
+    }
+
+    private fun beginPageDrag(rawX: Float, rawY: Float) {
+        if (!built || homeGrids.size <= 1) return
+        pageDrag = true; pageDownX = rawX; pageDownY = rawY
+        (homePager.getTag(R.id.spring_tx) as? SpringAnimation)?.cancel()
+        pageStartTx = homePager.translationX
+        homeGrids.forEachIndexed { i, g -> if (abs(i - curHomePage) <= 1) g.visibility = View.VISIBLE }
+        pageVt?.recycle(); pageVt = VelocityTracker.obtain()
+    }
+
+    private fun pageDragEvent(e: MotionEvent) {
+        val ev = MotionEvent.obtain(e); ev.setLocation(e.rawX, e.rawY); pageVt?.addMovement(ev); ev.recycle()
+        val pw = root.width.toFloat()
+        val n = homeGrids.size
+        val dx = e.rawX - pageDownX
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                var tx = pageStartTx + dx
+                val minTx = -(n - 1) * pw
+                if (tx > 0f) tx *= 0.3f
+                if (tx < minTx) tx = minTx + (tx - minTx) * 0.3f
+                homePager.translationX = tx
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                pageVt?.computeCurrentVelocity(1000)
+                val vx = pageVt?.xVelocity ?: 0f
+                pageVt?.recycle(); pageVt = null
+                pageDrag = false
+                val pos = -homePager.translationX / pw
+                val target = if (abs(vx) > 500 * resources.displayMetrics.density) curHomePage + (if (vx < 0) 1 else -1)
+                    else pos.roundToInt()
+                goToPage(target)
+            }
+        }
+    }
+
+    private fun goToPage(page: Int, animate: Boolean = true) {
+        if (!built || homeGrids.isEmpty()) return
+        val t = page.coerceIn(0, homeGrids.size - 1)
+        curHomePage = t
+        homeGrid = homeGrids[t]
+        if (homeGrids.size > 1) prefs.homePage = t
+        val target = -t * root.width.toFloat()
+        updateHomeDots()
+        if (animate && homePager.translationX != target) {
+            homeGrids.forEachIndexed { i, g -> if (abs(i - t) <= 1) g.visibility = View.VISIBLE }
+            spring(homePager, DynamicAnimation.TRANSLATION_X, target, 520f, 0.9f) { settlePages() }
+        } else {
+            (homePager.getTag(R.id.spring_tx) as? SpringAnimation)?.cancel()
+            homePager.translationX = target
+            settlePages()
+        }
+    }
+
+    /** only the visible page is drawn when idle (cheaper on G85); glass widgets re-sample the backdrop */
+    private fun settlePages() {
+        homeGrids.forEachIndexed { i, g -> g.visibility = if (i == curHomePage) View.VISIBLE else View.INVISIBLE }
+        launcherWidgets.forEach { it.invalidate() }
+    }
+
+    private fun updateHomeDots() {
+        val row = homeDots ?: return
+        val n = homeGrids.size
+        if (row.childCount != n) {
+            row.removeAllViews()
+            for (i in 0 until n) {
+                val d = View(this)
+                d.setOnClickListener { goToPage(i) }
+                row.addView(d, lp(dq(6), dq(6)).apply { leftMargin = dq(4); rightMargin = dq(4) })
+            }
+        }
+        for (i in 0 until n) {
+            val d = row.getChildAt(i)
+            val on = i == curHomePage
+            d.background = rounded(if (on) 0xF2FFFFFF.toInt() else 0x66FFFFFF, 4)
+            d.elevation = dq(1).toFloat()
+            (d.layoutParams as LinearLayout.LayoutParams).width = dq(if (on) 16 else 6)
+            d.requestLayout()
+        }
+    }
+
+    /** an icon / widget dropped against the screen edge moves to the neighbouring page */
+    private fun edgeDrop(v: View, page: Int, dir: Int): Boolean {
+        val target = page + dir
+        if (target !in homeGrids.indices) return false
+        val lp = v.layoutParams as? HomeGrid.LP ?: return false
+        val g = homeGrids[target]
+        val free = g.findFree(lp.sx, lp.sy, if (dir > 0) 0 else g.cols - lp.sx, lp.cy)
+            ?: g.findFree(1, 1, if (dir > 0) 0 else g.cols - 1, lp.cy)
+            ?: run { toast("Halaman ${target + 1} penuh"); return false }
+        val fits = g.isFree(free[0], free[1], lp.sx, lp.sy, null)
+        v.animate().cancel(); v.alpha = 0f
+        main.post {
+            val m = prefs.positions()
+            m[lp.id] = intArrayOf(free[0], free[1], if (fits) lp.sx else 1, if (fits) lp.sy else 1, target)
+            prefs.savePositions(m)
+            goToPage(target)
+            renderHome()
+        }
+        return true
+    }
+
+    private fun pickPageFor(id: String, anchor: View) {
+        val here = homeGrids.indexOfFirst { g -> (0 until g.childCount).any { (g.getChildAt(it).layoutParams as? HomeGrid.LP)?.id == id } }
+        val items = homeGrids.indices.filter { it != here }.map { page ->
+            "Halaman ${page + 1}" to { moveToPage(id, page) }
+        }
+        anchor.post { popup(anchor, items) }
+    }
+
+    private fun moveToPage(id: String, page: Int) {
+        val g = homeGrids.getOrNull(page) ?: return
+        val m = prefs.positions()
+        val p = m[id] ?: return
+        val sx = p[2].coerceAtMost(g.cols); val sy = p[3].coerceAtMost(g.rows)
+        var free = g.findFree(sx, sy, p[0], p[1])
+        var fsx = sx; var fsy = sy
+        if (free == null) { free = g.findFree(1, 1, p[0], p[1]); fsx = 1; fsy = 1 }
+        if (free == null) { toast("Halaman ${page + 1} penuh"); return }
+        m[id] = intArrayOf(free[0], free[1], fsx, fsy, page)
+        prefs.savePositions(m)
+        goToPage(page)
+        renderHome()
+    }
+
+    // ---------- built-in widgets ----------
+
+    private fun launcherWidgetBox(id: String, type: String, g: HomeGrid): View? {
+        val wv = LauncherWidgets.create(this, type) ?: return null
+        glass(wv, 0x5C0E1522, dq(26), 0x40FFFFFF)
+        roundClip(wv, dq(26).toFloat())
+        wv.onTap = { x, y -> launcherWidgetTap(wv, type, x, y) }
+        launcherWidgets += wv
+        return WidgetBox(this, g) { removeLauncherWidget(id) }.apply {
+            addView(wv, flp(MATCH, MATCH).apply { setMargins(dq(5), dq(5), dq(5), dq(5)) })
+        }
+    }
+
+    private fun launcherWidgetTap(wv: LauncherWidget, type: String, x: Float, y: Float) {
+        when (type) {
+            LauncherWidgets.CLOCK, LauncherWidgets.ANALOG ->
+                openIntent(Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS))
+            LauncherWidgets.CALENDAR -> openIntent(Intent(Intent.ACTION_VIEW,
+                android.provider.CalendarContract.CONTENT_URI.buildUpon().appendPath("time")
+                    .appendPath(System.currentTimeMillis().toString()).build()))
+            LauncherWidgets.BATTERY -> openIntent(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+            LauncherWidgets.DEVICE -> openSettings(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+            LauncherWidgets.MUSIC -> {
+                val c = controller
+                when ((wv as MusicWidget).hit(x, y)) {
+                    0 -> c?.transportControls?.skipToPrevious()
+                    1 -> togglePlay()
+                    2 -> c?.transportControls?.skipToNext()
+                    else -> openMediaApp()
+                }
+            }
+        }
+    }
+
+    private fun removeLauncherWidget(id: String) {
+        prefs.setLauncherWidgets(prefs.launcherWidgets() - id)
+        val m = prefs.positions(); m.remove("l:$id"); prefs.savePositions(m)
+        renderHome()
+    }
+
+    private fun addLauncherWidget(type: String) {
+        val id = "$type:${System.currentTimeMillis() % 100_000_000}"
+        val sz = LauncherWidgets.size(type)
+        val order = listOf(curHomePage) + homeGrids.indices.filter { it != curHomePage }
+        for (page in order) {
+            val g = homeGrids[page]
+            val sx = sz[0].coerceAtMost(g.cols); val sy = sz[1].coerceAtMost(g.rows)
+            val free = g.findFree(sx, sy, 0, 0) ?: continue
+            prefs.setLauncherWidgets(prefs.launcherWidgets() + id)
+            val m = prefs.positions(); m["l:$id"] = intArrayOf(free[0], free[1], sx, sy, page); prefs.savePositions(m)
+            if (page != curHomePage) goToPage(page)
+            renderHome()
+            toast("${LauncherWidgets.label(type)} ditambahkan")
+            return
+        }
+        toast("Desktop penuh, kosongkan ruang dulu")
+    }
+
+    /** push the latest clock / battery / media / memory data into the built-in widgets */
+    private fun bindLauncherWidgets(list: List<LauncherWidget> = launcherWidgets) {
+        if (list.isEmpty()) return
+        var mem: LongArray? = null
+        for (wv in list) when (wv) {
+            is BatteryWidget -> { wv.level = batteryLevel; wv.charging = charging }
+            is MusicWidget -> bindMusicWidget(wv)
+            is DeviceWidget -> {
+                val d = mem ?: deviceStats().also { mem = it }
+                wv.set(d[0], d[1], d[2], d[3])
+            }
+            else -> wv.tick()
+        }
+    }
+
+    private fun deviceStats(): LongArray {
+        val mi = android.app.ActivityManager.MemoryInfo()
+        runCatching { getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(mi) }
+        val st = runCatching { android.os.StatFs(Environment.getDataDirectory().path) }.getOrNull()
+        val total = st?.totalBytes ?: 0L
+        val free = st?.availableBytes ?: 0L
+        return longArrayOf(mi.totalMem - mi.availMem, mi.totalMem, total - free, total)
+    }
+
+    private fun bindMusicWidget(wv: MusicWidget) {
+        val c = controller
+        val md = c?.metadata
+        if (c == null || md == null) { wv.setMedia("", "", null, false, false); wv.progress = 0f; return }
+        val title = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
+        val artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) ?: appLabel(c.packageName)
+        val art: Bitmap? = md.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON) ?: apps.firstOrNull { it.pkg == c.packageName }?.icon
+        wv.setMedia(title, artist, art, c.playbackState?.state == PlaybackState.STATE_PLAYING, true)
+        val dur = md.getLong(MediaMetadata.METADATA_KEY_DURATION)
+        wv.progress = if (dur > 0) currentPosition(c).toFloat() / dur else 0f
+    }
+
+    /** portrait: a glass sheet with live previews of the built-in widgets */
+    private fun openWidgetGallery() {
+        if (!built) return
+        widgetSheet?.let { root.removeView(it) }
+        val usableW = root.width - insetL - insetR
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(0x59000000)
+            elevation = dq(30).toFloat()
+            isClickable = true
+            setOnClickListener { closeWidgetGallery() }
+        }
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            setPadding(dq(16), dq(18), dq(16), dq(14))
+        }
+        glass(sheet, 0xB30E1522.toInt(), dq(30), 0x47FFFFFF)
+        val sheetW = usableW - dq(16)
+        val inner = sheetW - dq(32)
+        sheet.addView(text(20f, Color.WHITE, 2).apply { text = "Widget" })
+        sheet.addView(text(13f, 0xB3FFFFFF.toInt()).apply { text = "Ketuk untuk menambahkan ke halaman ${curHomePage + 1}" },
+            lp(WRAP, WRAP).apply { topMargin = dq(6); bottomMargin = dq(12) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val previews = ArrayList<LauncherWidget>()
+        val gap = dq(10)
+        fun card(type: String, w: Int, h: Int): View {
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            val frame = FrameLayout(this)
+            val wv = LauncherWidgets.create(this, type)!!
+            glass(wv, 0x5C0E1522, dq(24), 0x40FFFFFF)
+            roundClip(wv, dq(24).toFloat())
+            previews += wv
+            frame.addView(wv, flp(MATCH, MATCH))
+            val hit = View(this)
+            tap(hit, dq(24)) { closeWidgetGallery(); addLauncherWidget(type) }
+            frame.addView(hit, flp(MATCH, MATCH))
+            col.addView(frame, lp(w, h))
+            val sz = LauncherWidgets.size(type)
+            col.addView(text(13f, Color.WHITE, 1).apply { text = "${LauncherWidgets.label(type)}  ·  ${sz[0]}×${sz[1]}" },
+                lp(WRAP, WRAP).apply { topMargin = dq(7) })
+            return col
+        }
+        val half = (inner - gap) / 2
+        val wideH = (inner * 0.44f).toInt()
+        list.addView(card(LauncherWidgets.CLOCK, inner, wideH))
+        list.addView(card(LauncherWidgets.MUSIC, inner, wideH), lp(WRAP, WRAP).apply { topMargin = dq(14) })
+        listOf(LauncherWidgets.ANALOG to LauncherWidgets.CALENDAR, LauncherWidgets.BATTERY to LauncherWidgets.DEVICE).forEach { (a, b) ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(card(a, half, half))
+            row.addView(card(b, half, half), lp(WRAP, WRAP).apply { leftMargin = gap })
+            list.addView(row, lp(WRAP, WRAP).apply { topMargin = dq(14) })
+        }
+        val more = text(14f, Color.WHITE, 1).apply {
+            text = "Widget dari aplikasi lain"
+            gravity = Gravity.CENTER
+        }
+        glass(more, 0x66202A38, dq(22), 0x33FFFFFF)
+        tap(more, dq(22)) { closeWidgetGallery(); pickAppWidget() }
+        list.addView(more, lp(MATCH, dq(46)).apply { topMargin = dq(18) })
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
+        scroll.addView(list)
+        sheet.addView(scroll, lp(MATCH, WRAP))
+        overlay.addView(sheet, flp(sheetW, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = navBottom + dq(10)
+        })
+        sheet.post {
+            val maxH = (root.height - statusTop - navBottom - dq(40))
+            if (sheet.height > maxH) { sheet.layoutParams = (sheet.layoutParams as FrameLayout.LayoutParams).apply { height = maxH } }
+        }
+        root.addView(overlay, flp(MATCH, MATCH))
+        widgetSheet = overlay
+        bindLauncherWidgets(previews)
+        overlay.alpha = 0f
+        overlay.animate().alpha(1f).setDuration(160).start()
+        sheet.translationY = dq(60).toFloat()
+        spring(sheet, DynamicAnimation.TRANSLATION_Y, 0f, 520f, 0.82f)
+    }
+
+    private fun closeWidgetGallery() {
+        val v = widgetSheet ?: return
+        widgetSheet = null
+        v.animate().alpha(0f).setDuration(140).withEndAction { root.removeView(v) }.start()
     }
 
     // ---------- app drawer pages ----------
@@ -1079,6 +1474,10 @@ class MainActivity : Activity() {
     // ---------- widgets ----------
 
     private fun pickWidget() {
+        if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) openWidgetGallery() else pickAppWidget()
+    }
+
+    private fun pickAppWidget() {
         val providers = runCatching { awm.installedProviders }.getOrDefault(emptyList())
             .sortedBy { it.loadLabel(packageManager).lowercase() }
         if (providers.isEmpty()) { toast("Tidak ada widget"); return }
@@ -1514,6 +1913,7 @@ class MainActivity : Activity() {
             v.pos?.text = fmt(pos)
             v.dur?.text = if (dur > 0) fmt(dur) else "--:--"
         }
+        launcherWidgets.forEach { if (it is MusicWidget) it.progress = if (dur > 0) pos.toFloat() / dur else 0f }
     }
 
     private fun updateMedia() {
@@ -1547,6 +1947,7 @@ class MainActivity : Activity() {
             }
         }
         updateMediaProgress()
+        launcherWidgets.forEach { if (it is MusicWidget) bindMusicWidget(it) }
         main.removeCallbacks(ticker)
         if (playing && resumed) main.postDelayed(ticker, 1000)
     }
@@ -2442,7 +2843,8 @@ class MainActivity : Activity() {
     private fun closeAll() {
         if (!built) return
         hideKeyboard()
-        homeGrid.endEdit()
+        homeGrids.forEach { it.endEdit() }
+        closeWidgetGallery()
         if (search.text.isNotEmpty()) search.setText("")
         hidePanel(drawer)
         hidePanel(notifPanel); hidePanel(qsPanel); hidePanel(calPanel); hidePanel(mediaPanel)
@@ -2730,7 +3132,7 @@ class MainActivity : Activity() {
         if (!built) return
         closeAll()
         pager.smoothScrollToPosition(0)
-        homeGrid.editMode = true
+        homeGrids.forEach { it.editMode = true }
         editPill?.let { root.removeView(it) }
         val pill = text(14f, Color.WHITE, 2).apply {
             text = "Seret ikon & widget untuk memindah  ·  Selesai"
@@ -2742,15 +3144,14 @@ class MainActivity : Activity() {
         glass(pill, 0xCC2563EB.toInt(), dq(22), 0x40FFFFFF)
         root.addView(pill, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + dq(10) })
         editPill = pill
-        for (i in 0 until homeGrid.childCount) homeGrid.getChildAt(i).animate().scaleX(0.94f).scaleY(0.94f).setDuration(160).start()
+        for (g in homeGrids) for (i in 0 until g.childCount) g.getChildAt(i).animate().scaleX(0.94f).scaleY(0.94f).setDuration(160).start()
     }
 
     private fun exitEditMode() {
         if (!built || !homeGrid.editMode) return
-        homeGrid.editMode = false
-        homeGrid.endEdit()
+        homeGrids.forEach { it.editMode = false; it.endEdit() }
         editPill?.let { root.removeView(it) }; editPill = null
-        for (i in 0 until homeGrid.childCount) homeGrid.getChildAt(i).animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        for (g in homeGrids) for (i in 0 until g.childCount) g.getChildAt(i).animate().scaleX(1f).scaleY(1f).setDuration(160).start()
         saveHomePositions()
     }
 
@@ -2898,11 +3299,13 @@ class MainActivity : Activity() {
         trayTime.text = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", loc).format(now)
         trayDate.text = SimpleDateFormat("EEE, M/d", loc).format(now)
         notifDate.text = SimpleDateFormat("EEEE, d MMMM", loc).format(now)
+        bindLauncherWidgets()
     }
 
     private fun updateBattery() {
         if (!built) return
         trayBattery.text = if (batteryLevel >= 0) "$batteryLevel%" else "--"
+        launcherWidgets.forEach { if (it is BatteryWidget) { it.level = batteryLevel; it.charging = charging } }
     }
 
     private val timeReceiver = object : BroadcastReceiver() {

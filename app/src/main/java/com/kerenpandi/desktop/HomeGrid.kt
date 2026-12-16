@@ -34,6 +34,8 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
     var cellW = 1; private set
     var cellH = 1; private set
 
+    /** dropped past the left (-1) or right (+1) screen edge: owner may move it to another page */
+    var onEdgeDrop: ((View, Int) -> Boolean)? = null
     /** called after an item moved / resized so the owner can persist it */
     var onChanged: ((View) -> Unit)? = null
     /** edit mode: icons/widgets follow the finger immediately, no long-press needed */
@@ -122,6 +124,13 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
         val lp = v.layoutParams as LP
         val px = v.left + v.translationX
         val py = v.top + v.translationY
+        val centre = px + v.width / 2f
+        val edge = when {
+            centre < cellW * 0.25f -> -1
+            centre > width - cellW * 0.25f -> 1
+            else -> 0
+        }
+        if (edge != 0 && onEdgeDrop?.invoke(v, edge) == true) return
         val nx = (px / cellW).roundToInt().coerceIn(0, max(0, cols - lp.sx))
         val ny = (py / cellH).roundToInt().coerceIn(0, max(0, rows - lp.sy))
         var tx = lp.cx; var ty = lp.cy
@@ -172,7 +181,8 @@ class HomeGrid(ctx: Context) : FrameLayout(ctx) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY; lifted = false; dragging = false; cancelled = false
-                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    // outside edit mode the desktop pager may still take a horizontal swipe
+                    if (editMode) v.parent?.requestDisallowInterceptTouchEvent(true)
                     if (editMode) {
                         lifted = true; endEdit()
                         v.elevation = 24f
