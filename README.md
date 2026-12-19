@@ -1,6 +1,11 @@
 # Desktop Launcher
 
-Launcher Android desktop (v5.6.0) — landscape DeX style klasik (landscape-only).
+Launcher Android desktop (v5.7.0) — landscape bergaya Aluminium OS (landscape-only).
+
+## Baru di v5.7.0
+- **Folder ala Aluminium OS**: folder muncul di desktop dan app drawer; buat folder, pindahkan aplikasi lewat menu tahan ikon, buka isi folder dalam grid, ganti nama, tambah aplikasi, keluarkan aplikasi, atau hapus folder tanpa kehilangan aplikasinya
+- **Freeform diperbaiki**: "Buka di jendela" kini memakai windowing mode freeform, bounds layar yang benar, dan fallback Shizuku jika perangkat tidak mengizinkan launch langsung
+- **Landscape dirapikan**: search pill pindah ke atas drawer, grid lebih responsif, margin taskbar lebih longgar, dan aksen tombol aplikasi memakai nuansa aluminium
 
 ## Baru di v5.6.0
 - **Mode portrait dihapus total sampai bersih**: launcher kembali landscape-only (`sensorLandscape`) — kode iOS paged home, App Library, panel kategori, dan semua cabang portrait dibuang dari MainActivity (~320 baris dikurangi)

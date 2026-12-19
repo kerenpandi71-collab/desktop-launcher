@@ -1,6 +1,10 @@
 package com.kerenpandi.desktop
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class AppFolder(val id: String, val name: String, val items: List<String>)
 
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("desktop", Context.MODE_PRIVATE)
@@ -82,5 +86,34 @@ class Prefs(ctx: Context) {
 
     fun addRecent(k: String) {
         recents = (listOf(k) + recents.filter { it != k }).take(8)
+    }
+
+    fun folders(): List<AppFolder> {
+        val raw = sp.getString("folders_v1", "[]") ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val obj = array.getJSONObject(i)
+                val items = obj.optJSONArray("items") ?: JSONArray()
+                AppFolder(
+                    obj.getString("id"),
+                    obj.getString("name"),
+                    List(items.length()) { items.optString(it) }
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveFolders(folders: List<AppFolder>) {
+        val array = JSONArray()
+        folders.forEach { folder ->
+            val items = JSONArray()
+            folder.items.forEach { items.put(it) }
+            array.put(JSONObject()
+                .put("id", folder.id)
+                .put("name", folder.name)
+                .put("items", items))
+        }
+        sp.edit().putString("folders_v1", array.toString()).apply()
     }
 }

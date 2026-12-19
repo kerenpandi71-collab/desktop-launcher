@@ -136,6 +136,7 @@ class MainActivity : Activity() {
     private fun u(px: Number): Int = max(1, (px.toFloat() * k).roundToInt())
     /** dp-equivalent that follows phone DPI *and* the user's UI scale */
     private fun dq(v: Number): Int = max(1, (v.toFloat() * k / 0.75f).roundToInt())
+    private val isLandscape: Boolean get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private val accelerate = PathInterpolator(0.3f, 0f, 1f, 1f)
     private val emphasized = PathInterpolator(0.2f, 0f, 0f, 1f)
     private fun TextView.px(design: Number) {
@@ -490,22 +491,25 @@ class MainActivity : Activity() {
         root.addView(homeTouch, flp(MATCH, MATCH))
         setupHomeGestures(homeTouch)
 
-        val barH = u(50)
+        val barH = if (isLandscape) u(54) else u(50)
         val barBottom = navBottom + u(10)
         val barTop = h - barBottom - u(60)
 
         // ---- free desktop grid: icons + Android widgets, drag to move, widgets resizable ----
-        val gTop = statusTop + dq(12)
-        val gBottom = barTop - dq(8)
-        val gW = usableW - dq(16)
+        val gTop = statusTop + dq(if (isLandscape) 18 else 12)
+        val gBottom = barTop - dq(if (isLandscape) 18 else 8)
+        val gW = usableW - dq(if (isLandscape) 32 else 16)
         val gH = max(dq(120), gBottom - gTop)
-        val cols = max(4, gW / dq(92))
-        val rows = max(4, gH / dq(96))
+        val cols = max(4, gW / dq(if (isLandscape) 104 else 92))
+        val rows = max(4, gH / dq(if (isLandscape) 104 else 96))
         homeGrid = HomeGrid(this).apply {
             setGrid(cols, rows, gW / cols, gH / rows)
             onChanged = { saveHomePositions() }
         }
-        root.addView(homeGrid, flp(WRAP, WRAP).apply { leftMargin = left + dq(8) + (gW - gW / cols * cols) / 2; topMargin = gTop })
+        root.addView(homeGrid, flp(WRAP, WRAP).apply {
+            leftMargin = left + dq(if (isLandscape) 16 else 8) + (gW - gW / cols * cols) / 2
+            topMargin = gTop
+        })
 
         // scrim (no darkening, like the reference) closes panels on outside tap
         scrim = View(this).apply {
@@ -547,6 +551,7 @@ class MainActivity : Activity() {
     // ---------- desktop ----------
 
     private fun iconCell(key: String): View? {
+        if (key.startsWith("folder:")) return folderCell(key)
         val sys = sysApps.firstOrNull { it.key == key }
         val a = appMap[key]
         if (sys == null && a == null) return null
@@ -578,6 +583,9 @@ class MainActivity : Activity() {
                 if (a != null) {
                     items += "Buka" to { launch(a, icon, false) }
                     items += "Buka di jendela" to { launch(a, icon, true) }
+                    items += "Pindah ke folder" to { folderPicker(a.key) }
+                } else {
+                    items += "Pindah ke folder" to { folderPicker(key) }
                 }
                 items += "Hapus dari desktop" to { prefs.setDesktop(prefs.desktop() - key); renderHome() }
                 items += "Atur posisi (mode edit)" to { enterEditMode() }
@@ -617,7 +625,7 @@ class MainActivity : Activity() {
             val sy = kotlin.math.ceil((info.minHeight + dq(8)).toFloat() / homeGrid.cellH).toInt().coerceIn(1, homeGrid.rows)
             place(box, "w:$wid", max(min(2, homeGrid.cols), sx), sy)
         }
-        prefs.desktop().filter { it.startsWith("sys:") || appMap.containsKey(it) }.forEach { key ->
+        prefs.desktop().filter { it.startsWith("sys:") || it.startsWith("folder:") || appMap.containsKey(it) }.forEach { key ->
             iconCell(key)?.let { place(it, "a:$key", 1, 1) }
         }
         pending.forEach { (v, lp) ->
@@ -678,7 +686,7 @@ class MainActivity : Activity() {
 
     // ---------- app drawer pages ----------
 
-    private var drawerItems: List<Any> = emptyList()   // search results (SysApp or AppInfo)
+    private var drawerItems: List<Any> = emptyList()
     private var pageCols = 4
     private var pageRows = 4
     private val perPage get() = pageCols * pageRows
@@ -712,12 +720,28 @@ class MainActivity : Activity() {
         val iv = cell.findViewWithTag<ImageView>("i")
         val tv = cell.findViewWithTag<TextView>("l")
         when (item) {
+            is AppFolder -> {
+                iv.setImageResource(R.drawable.ic_folder)
+                tv.text = item.name
+                cell.contentDescription = item.name
+                cell.setOnClickListener { openFolder(item) }
+                cell.setOnLongClickListener {
+                    popup(cell, listOf(
+                        "Buka folder" to { openFolder(item) },
+                        "Ganti nama folder" to { renameFolder(item) },
+                        "Tambah aplikasi" to { addAppsToFolder(item) },
+                        "Hapus folder" to { deleteFolder(item) }
+                    ))
+                    true
+                }
+            }
             is SysApp -> {
                 iv.setImageResource(item.res); tv.text = item.label; cell.contentDescription = item.label
                 cell.setOnClickListener { runSys(item) }
                 cell.setOnLongClickListener {
                     popup(cell, listOf(
                         "Buka" to { runSys(item) },
+                        "Pindah ke folder" to { folderPicker(item.key) },
                         (if (item.key in prefs.desktop()) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(item.key) },
                     )); true
                 }
@@ -727,6 +751,7 @@ class MainActivity : Activity() {
                 cell.setOnClickListener { launch(item, iv, false) }
                 cell.setOnLongClickListener { appMenu(item, cell); true }
             }
+            else -> Unit
         }
     }
 
@@ -809,10 +834,14 @@ class MainActivity : Activity() {
                 if (p >= 0 && p != curPage) { curPage = p; updateDots() }
             }
         })
-        drawer.addView(pager, flp(MATCH, MATCH))
+        drawer.addView(pager, flp(MATCH, MATCH).apply {
+            if (isLandscape) topMargin = u(94) else bottomMargin = u(136)
+        })
 
         dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        drawer.addView(dots, flp(MATCH, u(20), Gravity.BOTTOM).apply { bottomMargin = u(112) })
+        drawer.addView(dots, flp(MATCH, u(20), Gravity.BOTTOM).apply {
+            bottomMargin = u(if (isLandscape) 48 else 112)
+        })
 
         // floating search pill
         val sp = FrameLayout(this).apply { elevation = u(8).toFloat() }
@@ -844,8 +873,10 @@ class MainActivity : Activity() {
         sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
 
         root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-        drawer.addView(sp, flp(100, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(32) })
-        drawerTop = if (h - statusTop < u(900)) statusTop + u(18) else pill2Top
+        drawer.addView(sp, flp(100, u(60), (if (isLandscape) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL).apply {
+            if (isLandscape) topMargin = u(18) else bottomMargin = u(32)
+        })
+        drawerTop = if (isLandscape) statusTop + dq(12) else if (h - statusTop < u(900)) statusTop + u(18) else pill2Top
         drawerBarTop = barTop
         curPage = 0
         pager.scrollToPosition(0)
@@ -859,21 +890,45 @@ class MainActivity : Activity() {
         val w = root.width - insetL - insetR
         val h = root.height
         val sp = drawer.getChildAt(2)
-        val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
-        val dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
-        val dh = max(u(260), h - drawerTop - bottomEdge)
-        (drawer.layoutParams as FrameLayout.LayoutParams).let { it.width = dw; it.height = dh; it.bottomMargin = bottomEdge; drawer.layoutParams = it }
-        (sp.layoutParams as FrameLayout.LayoutParams).let { it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32); sp.layoutParams = it }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
-        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
-        val gridH = dh - u(136) - u(18)
-        val cols = ((dw - u(24)) / u(136)).coerceIn(4, 8)
-        val rows = (gridH / u(150)).coerceIn(2, 6)
+        val bottomEdge = max(h - drawerBarTop + u(if (isLandscape) 18 else 23), imeBottom + u(12))
+        val maxDw = max(1, w - u(32))
+        val widthRatio = if (isLandscape) 0.78f else 0.6f
+        val dw = (w * widthRatio).toInt()
+            .coerceAtLeast(u(280))
+            .coerceAtMost(maxDw)
+        val dh = max(1, h - drawerTop - bottomEdge)
+        (drawer.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = dw
+            it.height = dh
+            it.bottomMargin = bottomEdge
+            drawer.layoutParams = it
+        }
+        (sp.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = min(u(524), max(1, dw - u(40)))
+            it.topMargin = if (isLandscape) u(18) else 0
+            it.bottomMargin = if (isLandscape) 0 else u(32)
+            sp.layoutParams = it
+        }
+        (dots.layoutParams as FrameLayout.LayoutParams).let {
+            it.bottomMargin = u(if (isLandscape) 48 else 112)
+            dots.layoutParams = it
+        }
+        (pager.layoutParams as FrameLayout.LayoutParams).let {
+            it.topMargin = if (isLandscape) u(94) else 0
+            it.bottomMargin = u(if (isLandscape) 76 else 136)
+            pager.layoutParams = it
+        }
+        val gridH = dh - u(if (isLandscape) 170 else 154)
+        val cols = ((dw - u(24)) / u(136)).coerceIn((if (isLandscape) 3 else 4), 8)
+        val rows = (gridH / u(150)).coerceIn(1, 6)
         if (cols != pageCols || rows != pageRows) {
-            pageCols = cols; pageRows = rows
+            pageCols = cols
+            pageRows = rows
             pager.recycledViewPool.clear()
             pageAdapter.notifyDataSetChanged()
-            curPage = 0; pager.scrollToPosition(0); updateDots()
+            curPage = 0
+            pager.scrollToPosition(0)
+            updateDots()
         }
     }
 
@@ -900,9 +955,18 @@ class MainActivity : Activity() {
         if (!built) return
         val q = search.text.toString().trim().lowercase()
         val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
-        drawerItems = if (q.isEmpty()) sysApps + sorted
-        else sysApps.filter { it.label.lowercase().contains(q) } +
-            sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+        val folders = prefs.folders()
+        val items = mutableListOf<Any>()
+        if (q.isEmpty()) {
+            items.addAll(folders)
+            items.addAll(sysApps)
+            items.addAll(sorted)
+        } else {
+            items.addAll(folders.filter { it.name.lowercase().contains(q) })
+            items.addAll(sysApps.filter { it.label.lowercase().contains(q) })
+            items.addAll(sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) })
+        }
+        drawerItems = items
         pageAdapter.notifyDataSetChanged()
         curPage = 0
         pager.scrollToPosition(0)
@@ -912,6 +976,7 @@ class MainActivity : Activity() {
     private fun drawerMenu(anchor: View) {
         popup(anchor, listOf(
             (if (prefs.sortDesc) "Urutkan A–Z" else "Urutkan Z–A") to { prefs.sortDesc = !prefs.sortDesc; filterDrawer() },
+            "Buat folder" to { closeAll(); askFolderName { name -> createFolder(name, null) } },
             "Tambah widget" to { closeAll(); pickWidget() },
             "Ganti wallpaper" to { pickWallpaper() },
             "Efek kaca (blur wallpaper)" to { enableGlass() },
@@ -1078,7 +1143,7 @@ class MainActivity : Activity() {
         // center: apps button
         val apps = chip().apply {
             val inner = FrameLayout(this@MainActivity).apply {
-                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF7AA7F7.toInt(), 0xFF4F82E6.toInt())).apply { cornerRadius = u(9).toFloat() }
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFFB8C9DC.toInt(), 0xFF6F8FAE.toInt(), 0xFF3E5F7D.toInt())).apply { cornerRadius = u(9).toFloat() }
                 addView(iconView(R.drawable.ic_grid, Color.WHITE), flp(u(24), u(24), Gravity.CENTER))
             }
             addView(inner, flp(u(44), u(42), Gravity.CENTER))
@@ -1198,7 +1263,9 @@ class MainActivity : Activity() {
             true
         }
         root.addView(taskbar, flp(MATCH, u(60), Gravity.BOTTOM).apply {
-            leftMargin = insetL + u(30); rightMargin = insetR + u(30); bottomMargin = barBottom
+            leftMargin = insetL + u(if (isLandscape) 20 else 30)
+            rightMargin = insetR + u(if (isLandscape) 20 else 30)
+            bottomMargin = barBottom
         })
         taskbar.elevation = u(10).toFloat()
     }
@@ -2290,6 +2357,7 @@ class MainActivity : Activity() {
         popup(anchor, listOf(
             "Buka" to { launch(a, anchor, false) },
             "Buka di jendela" to { launch(a, anchor, true) },
+            "Pindah ke folder" to { folderPicker(a.key) },
             (if (a.key in desk) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(a.key) },
             "Info aplikasi" to {
                 openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
@@ -2303,6 +2371,7 @@ class MainActivity : Activity() {
     private fun homeMenu(x: Int, y: Int) {
         popupAt(x, y, 0, listOf(
             "Atur posisi ikon & widget" to { enterEditMode() },
+            "Buat folder" to { askFolderName { name -> createFolder(name, null) } },
             "Tambah widget" to { pickWidget() },
             "Ukuran UI (${(prefs.uiScale * 100).roundToInt()}%)" to { pickUiScale() },
             "Ganti wallpaper" to { pickWallpaper() },
@@ -2548,6 +2617,317 @@ class MainActivity : Activity() {
         pw.showAtLocation(root, Gravity.NO_GRAVITY, px, py)
     }
 
+    private fun folderKey(folder: AppFolder) = "folder:${folder.id}"
+
+    private fun refreshFolderViews() {
+        renderHome()
+        if (built) filterDrawer()
+    }
+
+    private fun resolveFolderItem(key: String): Any? = appMap[key] ?: sysApps.firstOrNull { it.key == key }
+
+    private fun folderCell(key: String): View? {
+        val folder = prefs.folders().firstOrNull { folderKey(it) == key } ?: return null
+        val cw = homeGrid.cellW
+        val isz = min(dq(58), (cw * 0.68f).toInt())
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dq(3), dq(3), dq(3), dq(3))
+            background = ripple(Color.TRANSPARENT, 16, rippleColor = 0x33FFFFFF)
+        }
+        val visual = FrameLayout(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xD9536B82.toInt(), 0xD9182534.toInt())).apply {
+                cornerRadius = dq(14).toFloat()
+                setStroke(max(1, dq(1)), 0x38FFFFFF)
+            }
+        }
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dq(5), dq(5), dq(5), dq(5))
+        }
+        val shown = folder.items.mapNotNull { resolveFolderItem(it) }.take(4)
+        for (r in 0 until 2) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            for (c in 0 until 2) {
+                val item = shown.getOrNull(r * 2 + c)
+                val iv = ImageView(this)
+                when (item) {
+                    is SysApp -> iv.setImageResource(item.res)
+                    is AppInfo -> iv.setImageBitmap(item.icon)
+                    else -> {
+                        iv.setImageResource(R.drawable.ic_folder)
+                        iv.imageTintList = ColorStateList.valueOf(0x55FFFFFF)
+                    }
+                }
+                row.addView(iv, lp(dq(22), dq(22)).apply { setMargins(dq(2), dq(2), dq(2), dq(2)) })
+            }
+            grid.addView(row)
+        }
+        visual.addView(grid, flp(MATCH, MATCH))
+        box.addView(visual, lp(isz, isz))
+        box.addView(text(11.5f, Color.WHITE, 1).apply {
+            text = folder.name
+            maxLines = 2
+            minLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setShadowLayer(dq(3).toFloat(), 0f, dq(1).toFloat(), 0xB3000000.toInt())
+        }, lp(MATCH, WRAP).apply { topMargin = dq(5) })
+        box.contentDescription = folder.name
+        homeGrid.makeDraggable(box,
+            onClick = { openFolder(folder) },
+            onMenu = { v -> popup(v, listOf(
+                "Buka folder" to { openFolder(folder) },
+                "Ganti nama folder" to { renameFolder(folder) },
+                "Tambah aplikasi" to { addAppsToFolder(folder) },
+                "Hapus folder" to { deleteFolder(folder) }
+            )) })
+        return box
+    }
+
+    private fun bindFolderCell(cell: LinearLayout, folder: AppFolder, item: Any, dismiss: () -> Unit) {
+        val iv = cell.findViewWithTag<ImageView>("i")
+        val tv = cell.findViewWithTag<TextView>("l")
+        val key = when (item) {
+            is AppInfo -> item.key
+            is SysApp -> item.key
+            else -> return
+        }
+        when (item) {
+            is AppInfo -> {
+                iv.setImageBitmap(item.icon)
+                tv.text = item.label
+                cell.contentDescription = item.label
+            }
+            is SysApp -> {
+                iv.setImageResource(item.res)
+                tv.text = item.label
+                cell.contentDescription = item.label
+            }
+            else -> Unit
+        }
+        cell.setOnClickListener {
+            dismiss()
+            when (item) {
+                is AppInfo -> launch(item, iv, false)
+                is SysApp -> runSys(item)
+                else -> Unit
+            }
+        }
+        cell.setOnLongClickListener {
+            val actions = mutableListOf<Pair<String, () -> Unit>>()
+            if (item is AppInfo) actions += "Buka di jendela" to { dismiss(); launch(item, iv, true) }
+            actions += "Keluarkan dari folder" to { dismiss(); removeFromFolder(folder, key) }
+            popup(cell, actions)
+            true
+        }
+    }
+
+    private fun openFolder(folder: AppFolder) {
+        val current = prefs.folders().firstOrNull { it.id == folder.id } ?: return
+        var dialog: AlertDialog? = null
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dq(18), dq(8), dq(18), dq(8))
+        }
+        val items = current.items.mapNotNull { resolveFolderItem(it) }
+        if (items.isEmpty()) {
+            content.addView(dtext(16, Ui.TEXT2).apply {
+                text = "Folder masih kosong. Tahan aplikasi lalu pilih Pindah ke folder."
+                gravity = Gravity.CENTER
+                setPadding(dq(12), dq(24), dq(12), dq(24))
+            })
+        } else {
+            for (rowItems in items.chunked(4)) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                rowItems.forEach { item ->
+                    val cell = appCell(dq(52))
+                    bindFolderCell(cell, current, item) { dialog?.dismiss() }
+                    row.addView(cell, lp(0, WRAP, 1f))
+                }
+                repeat(4 - rowItems.size) { row.addView(View(this), lp(0, WRAP, 1f)) }
+                content.addView(row)
+            }
+        }
+        dialog = AlertDialog.Builder(this, dialogTheme())
+            .setTitle(current.name)
+            .setView(content)
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun askFolderName(onDone: (String) -> Unit) {
+        val input = EditText(this).apply {
+            hint = "Nama folder"
+            setText("Folder baru")
+            selectAll()
+            setSingleLine(true)
+            setPadding(dq(16), dq(12), dq(16), dq(12))
+        }
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Folder baru")
+            .setView(input)
+            .setPositiveButton("Buat") { d, _ ->
+                val name = input.text.toString().trim().ifEmpty { "Folder baru" }
+                d.dismiss()
+                onDone(name)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun createFolder(name: String, initialKey: String?) {
+        val folder = AppFolder(
+            "f${System.nanoTime()}",
+            name,
+            if (initialKey == null) emptyList() else listOf(initialKey)
+        )
+        prefs.saveFolders(prefs.folders() + folder)
+        if (initialKey == null) {
+            val desktop = prefs.desktop().toMutableList()
+            if (folderKey(folder) !in desktop) desktop.add(folderKey(folder))
+            prefs.setDesktop(desktop)
+        } else moveDesktopItemToFolder(initialKey, folder)
+        refreshFolderViews()
+        toast("Folder $name dibuat")
+    }
+
+    private fun removeFromOtherFolders(key: String, exceptId: String) {
+        val all = prefs.folders().toMutableList()
+        var changed = false
+        for (i in all.indices) {
+            if (all[i].id != exceptId && key in all[i].items) {
+                all[i] = all[i].copy(items = all[i].items - key)
+                changed = true
+            }
+        }
+        if (changed) prefs.saveFolders(all)
+    }
+
+    private fun moveDesktopItemToFolder(key: String, folder: AppFolder) {
+        removeFromOtherFolders(key, folder.id)
+        val desktop = prefs.desktop().toMutableList()
+        val fk = folderKey(folder)
+        val folderOnDesktop = fk in desktop
+        if (folderOnDesktop) desktop.remove(key)
+        else {
+            val index = desktop.indexOf(key)
+            if (index >= 0) desktop[index] = fk else if (fk !in desktop) desktop.add(fk)
+        }
+        val positions = prefs.positions()
+        val oldPosition = positions.remove("a:$key")
+        if (!folderOnDesktop && oldPosition != null) positions["a:$fk"] = oldPosition
+        prefs.savePositions(positions)
+        prefs.setDesktop(desktop)
+    }
+
+    private fun folderPicker(key: String) {
+        val folders = prefs.folders()
+        val labels = folders.map { it.name } + "Folder baru…"
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Pindah ke folder")
+            .setItems(labels.toTypedArray()) { d, i ->
+                d.dismiss()
+                if (i == folders.size) askFolderName { name -> createFolder(name, key) }
+                else {
+                    val folder = folders[i].copy(items = (folders[i].items + key).distinct())
+                    val all = prefs.folders().toMutableList()
+                    val index = all.indexOfFirst { it.id == folder.id }
+                    if (index >= 0) {
+                        all[index] = folder
+                        prefs.saveFolders(all)
+                        moveDesktopItemToFolder(key, folder)
+                        refreshFolderViews()
+                        toast("Dipindah ke ${folder.name}")
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun addAppsToFolder(folder: AppFolder) {
+        val current = prefs.folders().firstOrNull { it.id == folder.id } ?: return
+        val candidates = apps.filter { it.key !in current.items }
+        if (candidates.isEmpty()) {
+            toast("Semua aplikasi sudah ada di folder ini")
+            return
+        }
+        val checked = BooleanArray(candidates.size)
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Tambah ke ${current.name}")
+            .setMultiChoiceItems(candidates.map { it.label }.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Tambah") { d, _ ->
+                val selected = candidates.filterIndexed { i, _ -> checked[i] }.map { it.key }
+                if (selected.isNotEmpty()) {
+                    val all = prefs.folders().toMutableList()
+                    val index = all.indexOfFirst { it.id == current.id }
+                    if (index >= 0) {
+                        all[index] = current.copy(items = (current.items + selected).distinct())
+                        prefs.saveFolders(all)
+                        selected.forEach { moveDesktopItemToFolder(it, all[index]) }
+                    }
+                    refreshFolderViews()
+                    toast("${selected.size} aplikasi ditambahkan")
+                }
+                d.dismiss()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun renameFolder(folder: AppFolder) {
+        val input = EditText(this).apply {
+            setText(folder.name)
+            selectAll()
+            setSingleLine(true)
+            setPadding(dq(16), dq(12), dq(16), dq(12))
+        }
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Ganti nama folder")
+            .setView(input)
+            .setPositiveButton("Simpan") { d, _ ->
+                val name = input.text.toString().trim().ifEmpty { folder.name }
+                prefs.saveFolders(prefs.folders().map { if (it.id == folder.id) it.copy(name = name) else it })
+                refreshFolderViews()
+                d.dismiss()
+                toast("Nama folder diubah")
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun deleteFolder(folder: AppFolder) {
+        confirm("Hapus folder ${folder.name}? Aplikasi di dalamnya dikembalikan ke desktop.") {
+            prefs.saveFolders(prefs.folders().filter { it.id != folder.id })
+            val desktop = prefs.desktop().toMutableList()
+            desktop.remove(folderKey(folder))
+            folder.items.forEach { if (it !in desktop) desktop.add(it) }
+            prefs.setDesktop(desktop)
+            val positions = prefs.positions()
+            positions.remove("a:${folderKey(folder)}")
+            prefs.savePositions(positions)
+            refreshFolderViews()
+            toast("Folder dihapus")
+        }
+    }
+
+    private fun removeFromFolder(folder: AppFolder, key: String) {
+        val all = prefs.folders().toMutableList()
+        val index = all.indexOfFirst { it.id == folder.id }
+        if (index < 0) return
+        all[index] = all[index].copy(items = all[index].items - key)
+        prefs.saveFolders(all)
+        val desktop = prefs.desktop().toMutableList()
+        if (key !in desktop) desktop.add(key)
+        prefs.setDesktop(desktop)
+        refreshFolderViews()
+        toast("Dikeluarkan dari folder")
+    }
+
     // ================= launching =================
 
     @Suppress("DEPRECATION")
@@ -2555,26 +2935,30 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) display?.displayId ?: 0
         else windowManager.defaultDisplay.displayId
 
-    private fun freeformEnabled(): Boolean {
-        val g = { k: String -> runCatching { Settings.Global.getInt(contentResolver, k, 0) }.getOrDefault(0) }
-        return g("enable_freeform_support") == 1 || g("force_resizable_activities") == 1 ||
-            packageManager.hasSystemFeature("android.software.freeform_window_management")
-    }
+    private fun freeformEnabled(): Boolean = freeformEnabledSetting() ||
+        packageManager.hasSystemFeature("android.software.freeform_window_management")
 
     private fun launch(a: AppInfo, v: View?, windowed: Boolean) {
         if (windowed && Sh.granted()) {
             val comp = a.component.flattenToShortString()
             val enable = if (freeformEnabledSetting()) "" else "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; "
-            Sh.run("${enable}am start -n $comp --windowingMode 5 --display ${currentDisplayId()} -f 0x10000000") { out ->
-                if (out == null || out.contains("Error")) launch(a, v, false)
+            val started = Sh.run("${enable}am start -n $comp --windowingMode 5 --display ${currentDisplayId()} --user current -f 0x10800000") { out ->
+                if (out == null || out.contains("Error", ignoreCase = true)) {
+                    toast("Gagal membuka ${a.label} di jendela")
+                    launch(a, v, false)
+                }
             }
-            prefs.addRecent(a.key); running.add(a.key); closeAll()
-            return
+            if (started) {
+                prefs.addRecent(a.key)
+                running.add(a.key)
+                closeAll()
+                return
+            }
         }
         if (windowed && !freeformEnabled()) {
             AlertDialog.Builder(this, if (Ui.dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                 .setTitle("Mode jendela belum aktif")
-                .setMessage("Buka Opsi pengembang, aktifkan \"Aktifkan jendela bentuk bebas\" dan \"Paksa aktivitas dapat diubah ukurannya\", lalu restart HP. Atau aktifkan Shizuku agar launcher mengaturnya sendiri.")
+                .setMessage("Aktifkan \"Jendela bentuk bebas\" atau \"Freeform\" di Opsi pengembang, atau gunakan Shizuku agar launcher mengaturnya dan membuka aplikasi langsung di jendela.")
                 .setPositiveButton("Opsi pengembang") { _, _ -> openSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) }
                 .setNegativeButton("Buka biasa") { _, _ -> launch(a, v, false) }
                 .show()
@@ -2583,20 +2967,20 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(a.component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!windowed) intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         val opts = if (v != null && v.width > 0 && !windowed) ActivityOptions.makeScaleUpAnimation(v, 0, 0, v.width, v.height)
         else ActivityOptions.makeBasic()
-        opts.setLaunchDisplayId(currentDisplayId())
+        if (Build.VERSION.SDK_INT >= 29) runCatching { opts.setLaunchDisplayId(currentDisplayId()) }
         if (windowed) {
-            val w = max(root.width, dp(360))
-            val h = max(root.height, dp(480))
-            val ww = (w * 0.82f).toInt()
-            val wh = min((h * 0.6f).toInt(), (ww * 1.5f).toInt())
-            val left = (w - ww) / 2
-            val top = statusTop + dp(40)
-            opts.setLaunchBounds(Rect(left, top, left + ww, top + wh))
-            runCatching {
-                ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType).invoke(opts, 5)
+            if (Build.VERSION.SDK_INT >= 29) {
+                val displayW = resources.displayMetrics.widthPixels
+                val displayH = resources.displayMetrics.heightPixels
+                val ww = (displayW * 0.82f).toInt().coerceAtLeast(dp(360)).coerceAtMost(displayW)
+                val wh = (displayH * 0.65f).toInt().coerceAtLeast(dp(480)).coerceAtMost(displayH)
+                val left = ((displayW - ww) / 2).coerceAtLeast(0)
+                val top = ((displayH - wh) / 2).coerceAtLeast(0)
+                runCatching { opts.setLaunchBounds(Rect(left, top, left + ww, top + wh)) }
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
@@ -2606,7 +2990,7 @@ class MainActivity : Activity() {
             running.add(a.key)
             closeAll()
         } catch (e: Exception) {
-            toast("Gagal membuka ${a.label}")
+            if (windowed) launch(a, v, false) else toast("Gagal membuka ${a.label}")
         }
     }
 
