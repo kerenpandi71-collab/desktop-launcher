@@ -42,7 +42,7 @@ class Prefs(private val ctx: Context) {
         set(v) = setBool("desk_labels_hidden", v)
 
     var iconShape: Int
-        get() = sp.getInt("icon_shape", 0)
+        get() = sp.getInt("icon_shape", 1)
         set(v) = sp.edit().putInt("icon_shape", v).apply()
     var glassStrength: Int
         get() = sp.getInt("glass_strength", 1)
@@ -95,6 +95,12 @@ class Prefs(private val ctx: Context) {
     fun savePositions(m: Map<String, IntArray>) {
         sp.edit().putString("pos$orientationSuffix", m.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).commit()
     }
+
+    /** Aluminium OS layout (v7): taskbar pins and desktop glance / Google bar seeded once */
+    fun alPinsSeeded() = bool("al_pins_v7", false)
+    fun setAlPinsSeeded() = setBool("al_pins_v7", true)
+    fun alHomeSeeded() = bool("al_home_v7$orientationSuffix", false)
+    fun setAlHomeSeeded() = setBool("al_home_v7$orientationSuffix", true)
 
     fun getSeeded5() = bool("seeded_v4", false)
     fun setSeeded5() = setBool("seeded_v4", true)

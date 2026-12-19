@@ -14,28 +14,27 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 
-/** iOS-inspired palette that follows the system light/dark mode. */
+/** Shared palette: mirrors the Aluminium OS (Material You) colours in [Al]. */
 object Ui {
-    var dark = true
+    var dark = false
 
-    val TEXT: Int get() = if (dark) 0xFFF5F5F7.toInt() else 0xFF1C1C1E.toInt()
-    val TEXT2: Int get() = if (dark) 0x99EBEBF5.toInt() else 0x993C3C43.toInt()
-    val PANEL: Int get() = if (dark) 0xF01A2633.toInt() else 0xF5F2F2F7.toInt()
-    val CARD: Int get() = if (dark) 0xFF26323F.toInt() else 0xFFFFFFFF.toInt()
-    val FILL: Int get() = if (dark) 0x3D767680 else 0x1F767680
-    val SEP: Int get() = if (dark) 0x33545458 else 0x1F3C3C43
+    val TEXT: Int get() = Al.text
+    val TEXT2: Int get() = Al.text2
+    val PANEL: Int get() = Al.panel
+    val CARD: Int get() = Al.card
+    val FILL: Int get() = Al.tile
+    val SEP: Int get() = Al.divider
     val HAIR: Int get() = if (dark) 0x26FFFFFF else 0x14000000
-    val BLUE: Int get() = if (dark) 0xFF0A84FF.toInt() else 0xFF007AFF.toInt()
-    val RIPPLE: Int get() = if (dark) 0x33FFFFFF else 0x1F000000
-    const val RED = 0xFFFF3B30.toInt()
-    const val GREEN = 0xFF34C759.toInt()
+    val BLUE: Int get() = Al.accent
+    val RIPPLE: Int get() = Al.ripple
+    const val RED = 0xFFE5484D.toInt()
+    const val GREEN = 0xFF35C25A.toInt()
     const val ORANGE = 0xFFFF9500.toInt()
     const val WHITE = 0xFFFFFFFF.toInt()
 
-    /** DeX-like taskbar: deep navy glass. */
-    const val BAR = 0xE6111727.toInt()
-    const val BAR_TEXT = 0xFFF2F4F8.toInt()
-    const val BAR_TEXT2 = 0xB3DDE3EE.toInt()
+    val BAR: Int get() = Al.shelf
+    val BAR_TEXT: Int get() = Al.text
+    val BAR_TEXT2: Int get() = Al.text2
 }
 
 fun Context.dp(v: Number): Int = (v.toFloat() * resources.displayMetrics.density).roundToInt()

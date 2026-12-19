@@ -71,8 +71,10 @@ object LauncherWidgets {
     const val BATTERY = "battery"
     const val DEVICE = "device"
     const val MUSIC = "music"
+    const val GLANCE = "glance"
+    const val SEARCH = "gsearch"
 
-    val all = listOf(CLOCK, MUSIC, ANALOG, CALENDAR, BATTERY, DEVICE)
+    val all = listOf(SEARCH, GLANCE, CLOCK, MUSIC, ANALOG, CALENDAR, BATTERY, DEVICE)
 
     fun label(type: String) = when (type) {
         CLOCK -> "Jam Digital"
@@ -81,12 +83,15 @@ object LauncherWidgets {
         BATTERY -> "Baterai"
         DEVICE -> "RAM & Penyimpanan"
         MUSIC -> "Musik"
+        GLANCE -> "Sekilas"
+        SEARCH -> "Bar Google"
         else -> "Widget"
     }
 
     /** default size in cells (columns x rows) */
     fun size(type: String): IntArray = when (type) {
         CLOCK, MUSIC -> intArrayOf(4, 2)
+        GLANCE, SEARCH -> intArrayOf(4, 1)
         else -> intArrayOf(2, 2)
     }
 
@@ -97,6 +102,8 @@ object LauncherWidgets {
         BATTERY -> BatteryWidget(ctx)
         DEVICE -> DeviceWidget(ctx)
         MUSIC -> MusicWidget(ctx)
+        GLANCE -> GlanceWidget(ctx)
+        SEARCH -> SearchBarWidget(ctx)
         else -> null
     }
 }

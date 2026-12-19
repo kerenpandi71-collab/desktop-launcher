@@ -85,6 +85,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.view.WindowManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -190,8 +191,8 @@ class MainActivity : Activity() {
     private lateinit var calTitle: TextView
     private lateinit var calGrid: LinearLayout
     private val calMonth: java.util.Calendar = java.util.Calendar.getInstance()
-    private lateinit var brightness: SliderView
-    private lateinit var volume: SliderView
+    private lateinit var brightness: AlSlider
+    private lateinit var volume: AlSlider
 
     private lateinit var taskbar: FrameLayout
     /** portrait taskbar: pinned + recently opened apps, Android desktop style */
@@ -205,10 +206,13 @@ class MainActivity : Activity() {
     private lateinit var trayBattery: TextView
     private lateinit var trayTime: TextView
     private lateinit var trayDate: TextView
-    private lateinit var mediaArt: ImageView
-    private lateinit var mediaTitle: TextView
-    private lateinit var mediaArtist: TextView
-    private lateinit var mediaPlay: ImageView
+    /** Aluminium OS chrome: top status bar + full-width bottom shelf */
+    private var sbBattery: BatteryPill? = null
+    private var taskRunning: LinearLayout? = null
+    private var taskDivider: View? = null
+    private var sbH = 0
+    private var barTotalH = 0
+    private lateinit var drawerSearch: View
 
     private var panelBottomPx = 0
     private var navBottom = 0
@@ -254,7 +258,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Ui.dark = true
+        Al.update(this)
         if (Build.VERSION.SDK_INT >= 28) runCatching { HiddenApiBypass.addHiddenApiExemptions("Landroid/app/ActivityOptions;") }
         prefs = Prefs(this)
         awm = AppWidgetManager.getInstance(this)
@@ -487,9 +491,20 @@ class MainActivity : Activity() {
         v.background = GlassDrawable(v, t, radius.toFloat(), stroke, max(1f, k * 1.3f), true, sheen)
     }
 
+    /** flat Material surface (Aluminium panels are solid, tinted by the wallpaper) */
+    private fun surface(v: View, color: Int, radius: Number) {
+        v.background = GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat() }
+        v.outlineProvider = ViewOutlineProvider.BACKGROUND
+        v.clipToOutline = true
+    }
+
+    private fun topRounded(color: Int, radius: Float) = GradientDrawable().apply {
+        setColor(color); cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+    }
+
     private fun tap(v: View, rippleRadius: Int = 0, action: () -> Unit) {
         val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = rippleRadius.toFloat() }
-        v.foreground = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, mask)
+        v.foreground = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, mask)
         v.isClickable = true
         v.setOnClickListener {
             springScale(v, 0.95f, 2400f, 1f)
@@ -509,11 +524,14 @@ class MainActivity : Activity() {
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return@Runnable
-        val sig = "$w x $h $statusTop $navBottom $insetL $insetR ${resources.displayMetrics.densityDpi} ${prefs.uiScale}"
+        val sig = "$w x $h $statusTop $navBottom $insetL $insetR ${resources.displayMetrics.densityDpi} ${prefs.uiScale} ${resources.configuration.uiMode} $alSig"
         if (sig == lastSig && built) return@Runnable
         lastSig = sig
         rebuild()
     }
+
+    /** bumped when the wallpaper (Material You seed) changes, forces a rebuild with new colours */
+    private var alSig = 0
 
     private fun rebuild() {
         val w = root.width
@@ -526,8 +544,10 @@ class MainActivity : Activity() {
         root.removeAllViews()
         mediaViews.clear()
         huView = null
+        Al.update(this)
         buildUi(w, h)
         built = true
+        seedAluminiumHome()
         renderHome()
         filterDrawer()
         updateClock()
@@ -545,9 +565,10 @@ class MainActivity : Activity() {
         val left = insetL
         val right = insetR
         val usableW = w - left - right
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
         wallView = null
-        if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && prefs.parallax) {
+        if (portrait && prefs.parallax) {
             wallView = ParallaxWallView(this).also { root.addView(it, flp(MATCH, MATCH)) }
         }
 
@@ -555,20 +576,20 @@ class MainActivity : Activity() {
         root.addView(homeTouch, flp(MATCH, MATCH))
         setupHomeGestures(homeTouch)
 
-        val barH = u(50)
-        val barBottom = navBottom + u(10)
-        val barTop = h - barBottom - u(60)
+        // Aluminium OS: slim status bar on top, full-width shelf (taskbar) at the bottom
+        sbH = dq(30)
+        val barH = dq(if (portrait) 52 else 48)
+        barTotalH = barH + navBottom
+        val barTop = h - barTotalH
 
-        // ---- free desktop grid: icons + Android widgets, drag to move, widgets resizable ----
-        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-        val gTop = statusTop + dq(12)
+        // ---- free desktop grid: icons + widgets, drag to move, widgets resizable ----
+        val gTop = statusTop + sbH + dq(4)
         val pageCount = if (portrait) HOME_PAGES else 1
-        // portrait leaves a little room above the taskbar for the page dots
-        val gBottom = barTop - dq(if (portrait) 22 else 8)
-        val gW = if (portrait) usableW - dq(12) else usableW - dq(16)
-        val gH = max(dq(120), gBottom - gTop)
-        val cols = max(4, gW / dq(if (portrait) 84 else 92))
-        val rows = max(4, gH / dq(96))
+        val gBottom = barTop - dq(if (portrait) 18 else 6)
+        val gW = usableW - dq(if (portrait) 12 else 16)
+        val gH = max(dq(96), gBottom - gTop)
+        val cols = max(4, gW / dq(if (portrait) 84 else 96))
+        val rows = max(if (portrait) 4 else 2, gH / dq(if (portrait) 96 else 88))
         homePager = HomePager(this).apply {
             pages = pageCount
             onDragStart = { x, y -> beginPageDrag(x, y) }
@@ -593,12 +614,12 @@ class MainActivity : Activity() {
         homeDots = null
         if (pageCount > 1) {
             val dotsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            root.addView(dotsRow, flp(MATCH, dq(18), Gravity.BOTTOM).apply { bottomMargin = h - barTop + dq(3) })
+            root.addView(dotsRow, flp(MATCH, dq(16), Gravity.BOTTOM).apply { bottomMargin = h - barTop + dq(2) })
             homeDots = dotsRow
             updateHomeDots()
         }
 
-        // scrim (no darkening, like the reference) closes panels on outside tap
+        // transparent scrim closes panels on outside tap
         scrim = View(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             visibility = View.GONE
@@ -606,43 +627,154 @@ class MainActivity : Activity() {
         }
         root.addView(scrim, flp(MATCH, MATCH))
 
-        buildDrawer(w, h, statusTop + dq(16), barTop)
+        buildDrawer(w, h, statusTop + sbH + dq(8), barTop)
         buildNotifPanel()
         buildQs()
         buildCalendarPanel()
         buildMediaPanel()
-        glass(notifPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(qsPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(calPanel, 0x99141B24.toInt(), dq(28), 0x33FFFFFF)
-        glass(mediaPanel, 0x8C141B24.toInt(), dq(28), 0x33FFFFFF)
-        val panelBottom = h - barTop + u(14)
-        panelBottomPx = panelBottom
+        listOf<View>(notifPanel, qsPanel, calPanel, mediaPanel).forEach { surface(it, Al.panel, dq(28)) }
+        // panels slide out under the status bar indicators (Aluminium: top right; calendar under the clock)
+        val panelTop = statusTop + sbH + dq(2)
+        val capBottom = h - barTop + dq(8)
+        panelBottomPx = capBottom
+        val pw = min(dq(360), usableW - dq(16))
         (notifPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dq(370), usableW - dq(16)); it.height = max(dq(220), min(dq(540), barTop - statusTop - u(24)))
-            it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
+            it.width = pw; it.height = WRAP; it.gravity = Gravity.TOP or Gravity.END
+            it.topMargin = panelTop; it.bottomMargin = capBottom; it.rightMargin = right + dq(8)
         }
         (qsPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dq(360), usableW - dq(16)); it.height = min(dq(640), max(dq(220), barTop - statusTop - u(24)))
-            it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
-        }
-        (calPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dq(320), usableW - dq(16)); it.bottomMargin = panelBottom; it.rightMargin = right + u(30)
+            it.width = pw; it.height = WRAP; it.gravity = Gravity.TOP or Gravity.END
+            it.topMargin = panelTop; it.bottomMargin = capBottom; it.rightMargin = right + dq(8)
         }
         (mediaPanel.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(dq(340), usableW - dq(16)); it.bottomMargin = panelBottom; it.leftMargin = left + u(30)
+            it.width = pw; it.gravity = Gravity.TOP or Gravity.END
+            it.topMargin = panelTop; it.rightMargin = right + dq(8)
         }
-        if (portrait) {
-            listOf<View>(notifPanel, qsPanel, calPanel, mediaPanel).forEach { pv ->
-                (pv.layoutParams as FrameLayout.LayoutParams).let {
-                    it.width = usableW - dq(20)
-                    it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                    it.leftMargin = 0; it.rightMargin = 0
-                    pv.layoutParams = it
+        (calPanel.layoutParams as FrameLayout.LayoutParams).let {
+            it.width = min(dq(320), usableW - dq(16)); it.gravity = Gravity.TOP or Gravity.START
+            it.topMargin = panelTop; it.leftMargin = left + dq(8)
+        }
+        buildStatusBar(w)
+        buildTaskbar(usableW, barH, barTop)
+        buildHandle()
+    }
+
+    /** first run of the Aluminium layout: glance (date) + Google bar at the top of the first page */
+    private fun seedAluminiumHome() {
+        if (prefs.alHomeSeeded() || homeGrids.isEmpty()) return
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val g = homeGrids[0]
+        val ids = prefs.launcherWidgets()
+        val m = prefs.positions()
+        val add = mutableListOf<String>()
+        val glanceW = min(g.cols, if (portrait) 4 else 3)
+        if (ids.none { it.startsWith(LauncherWidgets.GLANCE + ":") }) {
+            val id = LauncherWidgets.GLANCE + ":1"; add += id
+            m["l:$id"] = intArrayOf(0, 0, glanceW, 1, 0)
+        }
+        if (ids.none { it.startsWith(LauncherWidgets.SEARCH + ":") }) {
+            val id = LauncherWidgets.SEARCH + ":1"; add += id
+            m["l:$id"] = if (portrait) intArrayOf(0, 1, g.cols, 1, 0)
+            else intArrayOf(glanceW, 0, min(g.cols - glanceW, 4).coerceAtLeast(1), 1, 0)
+        }
+        // the new top rows take priority: built-in widgets placed later fall back to free cells
+        prefs.setLauncherWidgets(add + ids)
+        prefs.savePositions(m)
+        prefs.setAlHomeSeeded()
+    }
+
+    // ---------- Aluminium status bar ----------
+
+    private fun buildStatusBar(w: Int) {
+        val bar = object : FrameLayout(this) {
+            var sx = 0f; var sy = 0f
+            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { sx = e.x; sy = e.y }
+                    MotionEvent.ACTION_MOVE -> if (e.y - sy > dq(18) && abs(e.y - sy) > abs(e.x - sx)) return true
                 }
+                return false
+            }
+            @android.annotation.SuppressLint("ClickableViewAccessibility")
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { sx = e.x; sy = e.y }
+                    MotionEvent.ACTION_UP -> if (e.y - sy > dq(18)) { if (sx < width / 2f) toggleNotif() else toggleQs() }
+                }
+                return true
             }
         }
-        buildTaskbar(usableW, barH, barBottom)
-        buildHandle()
+        bar.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x40000000, 0x00000000))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(insetL + dq(14), 0, insetR + dq(10), 0)
+        }
+        fun sbText() = text(13.5f, Color.WHITE, 1).apply { setShadowLayer(dq(3).toFloat(), 0f, dq(1).toFloat(), 0x66000000) }
+        val clock = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dq(6), 0, dq(6), 0) }
+        trayTime = sbText()
+        trayDate = sbText()
+        clock.addView(trayTime)
+        clock.addView(trayDate, lp(WRAP, WRAP).apply { leftMargin = dq(10) })
+        tap(clock, dq(14)) { toggleCalendar() }
+        clock.setOnLongClickListener { closeAll(); openCalendar(); true }
+        row.addView(clock, lp(WRAP, MATCH))
+        row.addView(View(this), lp(0, 1, 1f))
+        fun sbIcon(res: Int, desc: String, action: () -> Unit) = FrameLayout(this).apply {
+            contentDescription = desc
+            addView(iconView(res, Color.WHITE), flp(dq(17), dq(17), Gravity.CENTER))
+            tap(this, dq(14)) { action() }
+        }
+        val media = sbIcon(R.drawable.ic_music, "Media") { toggleMediaPanel() }.apply { visibility = View.GONE }
+        mediaChip = media
+        row.addView(media, lp(dq(34), MATCH))
+        row.addView(sbIcon(R.drawable.ic_sparkle, "Gemini") { openAssistant() }, lp(dq(34), MATCH))
+        val bell = sbIcon(R.drawable.ic_bell, "Notifikasi") { toggleNotif() }
+        notifIcon = bell.getChildAt(0) as ImageView
+        notifIcon2 = ImageView(this)
+        badge = TextView(this).apply { background = oval(0xFFFF6B5E.toInt()); visibility = View.GONE }
+        bell.addView(badge, flp(dq(7), dq(7), Gravity.CENTER).apply { leftMargin = dq(7); bottomMargin = dq(8) })
+        row.addView(bell, lp(dq(34), MATCH))
+        val batt = FrameLayout(this).apply { contentDescription = "Setelan cepat"; setPadding(dq(8), 0, dq(8), 0) }
+        val pill = BatteryPill(this)
+        sbBattery = pill
+        batt.addView(pill, flp(dq(36), dq(16), Gravity.CENTER))
+        tap(batt, dq(14)) { toggleQs() }
+        trayBattery = TextView(this)
+        row.addView(batt, lp(WRAP, MATCH))
+        bar.addView(row, flp(MATCH, sbH, Gravity.TOP).apply { topMargin = statusTop })
+        root.addView(bar, flp(MATCH, statusTop + sbH, Gravity.TOP))
+    }
+
+    private fun startFirst(vararg intents: Intent): Boolean {
+        for (i in intents) if (runCatching { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return true
+        return false
+    }
+
+    private fun openAssistant() {
+        closeAll()
+        val gemini = packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")
+        if (!startFirst(*listOfNotNull(gemini, Intent(Intent.ACTION_ASSIST), Intent(Intent.ACTION_VOICE_COMMAND)).toTypedArray()))
+            toast("Asisten tidak tersedia")
+    }
+
+    private fun openWebSearch() {
+        closeAll()
+        val gsa = "com.google.android.googlequicksearchbox"
+        if (!startFirst(Intent("android.search.action.GLOBAL_SEARCH").setPackage(gsa),
+                Intent(Intent.ACTION_WEB_SEARCH), Intent("android.search.action.GLOBAL_SEARCH"))) openDrawer(true)
+    }
+
+    private fun openVoiceSearch() {
+        closeAll()
+        if (!startFirst(Intent("android.speech.action.VOICE_SEARCH_HANDS_FREE"), Intent(Intent.ACTION_VOICE_COMMAND),
+                Intent(android.speech.RecognizerIntent.ACTION_WEB_SEARCH))) toast("Pencarian suara tidak tersedia")
+    }
+
+    private fun openLens() {
+        closeAll()
+        val lensApp = packageManager.getLaunchIntentForPackage("com.google.ar.lens")
+        if (!startFirst(*listOfNotNull(Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")).setPackage("com.google.android.googlequicksearchbox"),
+                lensApp, Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)).toTypedArray())) toast("Google Lens tidak tersedia")
     }
 
     // ---------- desktop ----------
@@ -1065,8 +1197,8 @@ class MainActivity : Activity() {
 
     private fun launcherWidgetBox(id: String, type: String, g: HomeGrid): View? {
         val wv = LauncherWidgets.create(this, type) ?: return null
-        glass(wv, 0x5C0E1522, dq(26), 0x40FFFFFF)
-        roundClip(wv, dq(26).toFloat())
+        // Aluminium: glance + Google bar sit straight on the wallpaper, other widgets are tonal cards
+        if (type != LauncherWidgets.GLANCE && type != LauncherWidgets.SEARCH) surface(wv, Al.widget, dq(24))
         wv.onTap = { x, y -> launcherWidgetTap(wv, type, x, y) }
         launcherWidgets += wv
         return WidgetBox(this, g) { removeLauncherWidget(id) }.apply {
@@ -1082,6 +1214,12 @@ class MainActivity : Activity() {
                 android.provider.CalendarContract.CONTENT_URI.buildUpon().appendPath("time")
                     .appendPath(System.currentTimeMillis().toString()).build()))
             LauncherWidgets.BATTERY -> openIntent(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+            LauncherWidgets.GLANCE -> openCalendar()
+            LauncherWidgets.SEARCH -> when ((wv as SearchBarWidget).hit(x)) {
+                0 -> openVoiceSearch()
+                1 -> openLens()
+                else -> openWebSearch()
+            }
             LauncherWidgets.DEVICE -> openSettings(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
             LauncherWidgets.MUSIC -> {
                 val c = controller
@@ -1125,6 +1263,7 @@ class MainActivity : Activity() {
         var mem: LongArray? = null
         for (wv in list) when (wv) {
             is BatteryWidget -> { wv.level = batteryLevel; wv.charging = charging }
+            is GlanceWidget -> { wv.level = batteryLevel; wv.charging = charging; wv.tick() }
             is MusicWidget -> bindMusicWidget(wv)
             is DeviceWidget -> {
                 val d = mem ?: deviceStats().also { mem = it }
@@ -1163,7 +1302,7 @@ class MainActivity : Activity() {
         widgetSheet?.let { root.removeView(it) }
         val usableW = root.width - insetL - insetR
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(0x59000000)
+            setBackgroundColor(0x40000000)
             elevation = dq(30).toFloat()
             isClickable = true
             setOnClickListener { closeWidgetGallery() }
@@ -1173,11 +1312,11 @@ class MainActivity : Activity() {
             isClickable = true
             setPadding(dq(16), dq(18), dq(16), dq(14))
         }
-        glass(sheet, 0xB30E1522.toInt(), dq(30), 0x47FFFFFF)
-        val sheetW = usableW - dq(16)
+        surface(sheet, Al.panel, dq(28))
+        val sheetW = min(usableW - dq(16), dq(520))
         val inner = sheetW - dq(32)
-        sheet.addView(text(20f, Color.WHITE, 2).apply { text = "Widget" })
-        sheet.addView(text(13f, 0xB3FFFFFF.toInt()).apply { text = "Ketuk untuk menambahkan ke halaman ${curHomePage + 1}" },
+        sheet.addView(text(20f, Al.text, 1).apply { text = "Widget" })
+        sheet.addView(text(13f, Al.text2).apply { text = "Ketuk untuk menambahkan ke halaman ${curHomePage + 1}" },
             lp(WRAP, WRAP).apply { topMargin = dq(6); bottomMargin = dq(12) })
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val previews = ArrayList<LauncherWidget>()
@@ -1186,8 +1325,7 @@ class MainActivity : Activity() {
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
             val frame = FrameLayout(this)
             val wv = LauncherWidgets.create(this, type)!!
-            glass(wv, 0x5C0E1522, dq(24), 0x40FFFFFF)
-            roundClip(wv, dq(24).toFloat())
+            surface(wv, Al.widget, dq(24))
             previews += wv
             frame.addView(wv, flp(MATCH, MATCH))
             val hit = View(this)
@@ -1195,13 +1333,15 @@ class MainActivity : Activity() {
             frame.addView(hit, flp(MATCH, MATCH))
             col.addView(frame, lp(w, h))
             val sz = LauncherWidgets.size(type)
-            col.addView(text(13f, Color.WHITE, 1).apply { text = "${LauncherWidgets.label(type)}  ·  ${sz[0]}×${sz[1]}" },
+            col.addView(text(13f, Al.text, 1).apply { text = "${LauncherWidgets.label(type)}  ·  ${sz[0]}×${sz[1]}" },
                 lp(WRAP, WRAP).apply { topMargin = dq(7) })
             return col
         }
         val half = (inner - gap) / 2
         val wideH = (inner * 0.44f).toInt()
-        list.addView(card(LauncherWidgets.CLOCK, inner, wideH))
+        list.addView(card(LauncherWidgets.SEARCH, inner, dq(64)))
+        list.addView(card(LauncherWidgets.GLANCE, inner, dq(64)), lp(WRAP, WRAP).apply { topMargin = dq(14) })
+        list.addView(card(LauncherWidgets.CLOCK, inner, wideH), lp(WRAP, WRAP).apply { topMargin = dq(14) })
         list.addView(card(LauncherWidgets.MUSIC, inner, wideH), lp(WRAP, WRAP).apply { topMargin = dq(14) })
         listOf(LauncherWidgets.ANALOG to LauncherWidgets.CALENDAR, LauncherWidgets.BATTERY to LauncherWidgets.DEVICE).forEach { (a, b) ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1209,11 +1349,11 @@ class MainActivity : Activity() {
             row.addView(card(b, half, half), lp(WRAP, WRAP).apply { leftMargin = gap })
             list.addView(row, lp(WRAP, WRAP).apply { topMargin = dq(14) })
         }
-        val more = text(14f, Color.WHITE, 1).apply {
+        val more = text(14f, Al.text, 1).apply {
             text = "Widget dari aplikasi lain"
             gravity = Gravity.CENTER
         }
-        glass(more, 0x66202A38, dq(22), 0x33FFFFFF)
+        surface(more, Al.tile, dq(22))
         tap(more, dq(22)) { closeWidgetGallery(); pickAppWidget() }
         list.addView(more, lp(MATCH, dq(46)).apply { topMargin = dq(18) })
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
@@ -1241,40 +1381,35 @@ class MainActivity : Activity() {
         v.animate().alpha(0f).setDuration(140).withEndAction { root.removeView(v) }.start()
     }
 
-    // ---------- app drawer pages ----------
+    // ---------- app drawer (Aluminium launcher sheet) ----------
 
     private var drawerItems: List<Any> = emptyList()   // search results (SysApp or AppInfo)
-    private var pageCols = 4
-    private var pageRows = 4
-    private val perPage get() = pageCols * pageRows
+    /** adapter rows: suggestions, the "Semua aplikasi" label, then every app */
+    private var drawerRows: List<Any> = emptyList()
+    private val LABEL_ALL = "Semua aplikasi"
+    private var pageCols = 5
     private var curPage = 0
     private lateinit var pager: RecyclerView
-    private lateinit var pageAdapter: PageAdapter
+    private lateinit var pageAdapter: DrawerAdapter
     private lateinit var dots: LinearLayout
 
     private fun appCell(iconSize: Int): LinearLayout = LinearLayout(this).apply {
-        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        background = ripple(Color.TRANSPARENT, 18, rippleColor = 0x1FFFFFFF)
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dq(2), dq(8), dq(2), dq(4))
+        background = ripple(Color.TRANSPARENT, 16, rippleColor = Al.ripple)
         val iv = ImageView(this@MainActivity).apply { tag = "i"; scaleType = ImageView.ScaleType.FIT_CENTER }
         addView(iv, lp(iconSize, iconSize))
-        pressScale(this, 0.86f, iv)
-        addView(dtext(if (portrait) 12 else 14, if (portrait) Color.WHITE else 0xFFF4F6F9.toInt(), if (portrait) 1 else 0).apply {
-            tag = "l"; maxLines = if (portrait) 1 else 2; minLines = 1
-            ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+        pressScale(this, 0.9f, iv)
+        addView(text(11.5f, Al.text, 0).apply {
+            tag = "l"; maxLines = 2; minLines = 1
+            ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER_HORIZONTAL
             includeFontPadding = false
-            // portrait: stronger soft shadow so labels stay legible over bright wallpapers
-            if (portrait) setShadowLayer(u(5).toFloat(), 0f, u(1).toFloat(), 0xD9000000.toInt())
-            else setShadowLayer(u(3).toFloat(), 0f, u(1).toFloat(), 0x55000000)
-        }, lp(MATCH, WRAP).apply { topMargin = u(if (portrait) 5 else 8) })
+        }, lp(MATCH, WRAP).apply { topMargin = dq(6) })
     }
 
     private fun bindAppCell(cell: LinearLayout, item: Any?) {
-        // cheap rebinding: only touch animation state when a stagger actually left residue
-        if (cell.alpha != 1f || cell.translationY != 0f || cell.scaleX != 1f || cell.scaleY != 1f) {
-            cell.animate().cancel(); cell.alpha = 1f; cell.translationY = 0f; cell.scaleX = 1f; cell.scaleY = 1f
-        }
+        if (cell.alpha != 1f || cell.translationY != 0f) { cell.animate().cancel(); cell.alpha = 1f; cell.translationY = 0f }
         if (item == null) { cell.visibility = View.INVISIBLE; cell.setOnClickListener(null); cell.setOnLongClickListener(null); return }
         cell.visibility = View.VISIBLE
         val iv = cell.findViewWithTag<ImageView>("i")
@@ -1298,115 +1433,84 @@ class MainActivity : Activity() {
         }
     }
 
-    private inner class PageAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        override fun getItemCount(): Int = max(1, (drawerItems.size + perPage - 1) / perPage)
+    private inner class DrawerAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount(): Int = drawerRows.size
+        override fun getItemViewType(position: Int): Int = if (drawerRows[position] is String) 1 else 0
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            val v: View = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-                if (portrait) setPadding(u(8), u(4), u(8), 0) else setPadding(u(12), u(18), u(12), 0)
-                val isz = u(if (portrait) 54 else 62)
-                for (r in 0 until pageRows) {
-                    val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                    for (c in 0 until pageCols) row.addView(appCell(isz).apply {
-                        setPadding(u(3), u(if (portrait) 3 else 6), u(3), u(if (portrait) 3 else 6))
-                    }, lp(0, MATCH, 1f))
-                    addView(row, lp(MATCH, 0, 1f))
-                }
-                layoutParams = RecyclerView.LayoutParams(MATCH, MATCH)
-            }
+            val v: View = if (viewType == 1) text(13f, Al.text, 1).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dq(14), 0, dq(8))
+                layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+            } else appCell(dq(46)).apply { layoutParams = RecyclerView.LayoutParams(MATCH, dq(96)) }
             return object : RecyclerView.ViewHolder(v) {}
         }
 
         override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
-            val page = h.itemView as LinearLayout
-            var i = 0
-            for (r in 0 until page.childCount) {
-                val row = page.getChildAt(r) as LinearLayout
-                for (c in 0 until row.childCount) {
-                    val cell = row.getChildAt(c) as LinearLayout
-                    bindAppCell(cell, drawerItems.getOrNull(position * perPage + i))
-                    i++
-                }
-            }
+            val item = drawerRows[position]
+            if (item is String) (h.itemView as TextView).text = item
+            else bindAppCell(h.itemView as LinearLayout, item)
         }
     }
 
     private fun buildDrawer(w: Int, h: Int, pill2Top: Int, barTop: Int) {
-        // classic glass drawer panel, opened by swipe up / apps button
+        // Aluminium launcher: tinted sheet that rises from the shelf, handle, Google-style search,
+        // suggestions, "Semua aplikasi" and a vertically scrolling grid
         drawer = FrameLayout(this).apply {
             clipChildren = true; clipToPadding = false
             visibility = View.GONE
             isClickable = true
-            elevation = u(12).toFloat()
-            if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
-                // portrait: clearer, deeper glass (less flat grey), brighter rim
-                glass(this, 0x8C0E1522.toInt(), u(28), 0x47FFFFFF)
-                roundClip(this, u(28).toFloat())
-            } else {
-                glass(this, 0x6B18212C, u(32), 0x33FFFFFF)
-                roundClip(this, u(32).toFloat())
-            }
+            elevation = dq(10).toFloat()
+            background = topRounded(Al.drawer, dq(28).toFloat())
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
 
-        pageAdapter = PageAdapter()
+        pageAdapter = DrawerAdapter()
+        val glm = GridLayoutManager(this, pageCols)
+        glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int = if (drawerRows.getOrNull(position) is String) glm.spanCount else 1
+        }
         pager = RecyclerView(this).apply {
-            layoutManager = LinearLayoutManager(this@MainActivity, LinearLayoutManager.HORIZONTAL, false)
+            layoutManager = glm
             adapter = pageAdapter
             overScrollMode = View.OVER_SCROLL_NEVER
-            isHorizontalScrollBarEnabled = false
+            isVerticalScrollBarEnabled = true
             itemAnimator = null
-            setItemViewCacheSize(4)
-            setHasFixedSize(true)
-            recycledViewPool.setMaxRecycledViews(0, 12)
+            setItemViewCacheSize(12)
+            recycledViewPool.setMaxRecycledViews(0, 40)
             clipToPadding = false
+            setPadding(dq(10), 0, dq(10), dq(16))
         }
-        PagerSnapHelper().attachToRecyclerView(pager)
         pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
-                if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
-                    // stop the stagger-in animations so they don't fight the swipe
-                    for (i in 0 until rv.childCount) {
-                        val page = rv.getChildAt(i) as? LinearLayout ?: continue
-                        for (r in 0 until page.childCount) {
-                            val row = page.getChildAt(r) as? LinearLayout ?: continue
-                            for (c in 0 until row.childCount) {
-                                val cell = row.getChildAt(c)
-                                cell.animate().cancel()
-                                cell.alpha = 1f; cell.translationY = 0f; cell.scaleX = 1f; cell.scaleY = 1f
-                            }
-                        }
-                    }
-                    return
-                }
-                if (state != RecyclerView.SCROLL_STATE_IDLE) return
-                val lm = rv.layoutManager as LinearLayoutManager
-                val p = lm.findFirstCompletelyVisibleItemPosition().takeIf { it >= 0 } ?: lm.findFirstVisibleItemPosition()
-                if (p >= 0 && p != curPage) { curPage = p; updateDots() }
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) hideKeyboard()
             }
         })
-        drawer.addView(pager, flp(MATCH, MATCH))
+        drawer.addView(pager, flp(MATCH, MATCH).apply { topMargin = dq(86) })
 
-        dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        drawer.addView(dots, flp(MATCH, u(20), Gravity.BOTTOM).apply { bottomMargin = u(112) })
+        dots = LinearLayout(this).apply { visibility = View.GONE }
+        drawer.addView(View(this).apply { background = rounded(Al.text2, 3); alpha = 0.6f },
+            flp(dq(32), dq(4), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dq(10) })
 
-        // floating search pill
-        val sp = FrameLayout(this).apply { elevation = u(8).toFloat() }
-        glass(sp, 0x8A1E2833.toInt(), u(32), 0x33FFFFFF)
-        sp.addView(iconView(R.drawable.ic_search, 0xFFE6EBF0.toInt()), flp(u(24), u(24), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = u(26) })
+        // search pill: G logo, field, mic, more
+        val sp = FrameLayout(this)
+        sp.background = rounded(Al.pill, 24)
+        sp.addView(plainIcon(R.drawable.ic_google_g), flp(dq(22), dq(22), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = dq(16) })
         search = EditText(this).apply {
-            hint = "Cari aplikasi"
-            setHintTextColor(0xFFC9D1DA.toInt())
-            setTextColor(Color.WHITE)
-            px(18)
+            hint = "Cari aplikasi, web, dan lainnya"
+            setHintTextColor(Al.text2)
+            setTextColor(Al.text)
+            textSize = 15f
             setSingleLine(true)
             background = null
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(u(66), 0, u(70), 0)
+            setPadding(dq(50), 0, dq(84), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ ->
-                drawerItems.firstNotNullOfOrNull { it as? AppInfo }?.let { launch(it, null, false) }
+                val first = drawerItems.firstNotNullOfOrNull { it as? AppInfo }
+                if (first != null) launch(first, null, false)
+                else if (text.isNotBlank()) startFirst(Intent(Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, text.toString()))
                 true
             }
             addTextChangedListener(object : TextWatcher {
@@ -1416,16 +1520,19 @@ class MainActivity : Activity() {
             })
         }
         sp.addView(search, flp(MATCH, MATCH))
-        val more = iconView(R.drawable.ic_more, 0xFFE6EBF0.toInt()).apply { setPadding(u(8), u(8), u(8), u(8)) }
-        tap(more, u(20)) { drawerMenu(more) }
-        sp.addView(more, flp(u(40), u(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = u(24) })
+        val mic = iconView(R.drawable.ic_mic, Al.text).apply { setPadding(dq(8), dq(8), dq(8), dq(8)) }
+        tap(mic, dq(20)) { openVoiceSearch() }
+        sp.addView(mic, flp(dq(38), dq(38), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dq(42) })
+        val more = iconView(R.drawable.ic_more, Al.text).apply { setPadding(dq(8), dq(8), dq(8), dq(8)) }
+        tap(more, dq(20)) { drawerMenu(more) }
+        sp.addView(more, flp(dq(38), dq(38), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dq(6) })
+        drawerSearch = sp
 
         root.addView(drawer, flp(100, 100, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-        drawer.addView(sp, flp(100, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(32) })
-        drawerTop = if (h - statusTop < u(900)) statusTop + u(18) else pill2Top
+        drawer.addView(sp, flp(MATCH, dq(48), Gravity.TOP).apply { topMargin = dq(26); leftMargin = dq(16); rightMargin = dq(16) })
+        drawerTop = pill2Top
         drawerBarTop = barTop
         curPage = 0
-        pager.scrollToPosition(0)
         layoutDrawer()
     }
 
@@ -1435,104 +1542,39 @@ class MainActivity : Activity() {
     private fun layoutDrawer() {
         val w = root.width - insetL - insetR
         val h = root.height
-        val sp = drawer.getChildAt(2)
         val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-        if (portrait) { layoutDrawerPortrait(w, h, sp); return }
-        val bottomEdge = max(h - drawerBarTop + u(23), imeBottom + u(12))
-        val dw = max((w * 0.6f).toInt(), min(u(1250), w - 2 * u(335))).coerceAtMost(w - u(40))
-        val dh = max(u(260), h - drawerTop - bottomEdge)
+        val shelf = if (::taskbar.isInitialized && taskbar.visibility != View.VISIBLE) navBottom else barTotalH
+        val bottomEdge = max(shelf, imeBottom)
+        val maxH = h - drawerTop - bottomEdge
+        val dw = if (portrait) w - dq(12) else min(dq(500), max(dq(380), (w * 0.4f).toInt())).coerceAtMost(w - dq(24))
+        val keyboard = imeBottom > shelf
+        val dh = if (keyboard) maxH else min(maxH, if (portrait) (h * 0.74f).toInt() else (maxH * 0.94f).toInt())
         (drawer.layoutParams as FrameLayout.LayoutParams).let {
-            // Landscape keeps the original centered drawer geometry.
-            it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
+            it.width = dw; it.height = max(dq(160), dh); it.bottomMargin = bottomEdge
             it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             it.leftMargin = 0; it.rightMargin = 0
             drawer.layoutParams = it
         }
-        (sp.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = min(u(524), dw - u(40)); it.bottomMargin = u(32)
-            sp.layoutParams = it
-        }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(112); dots.layoutParams = it }
-        (pager.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(136); pager.layoutParams = it }
-        val gridH = dh - u(136) - u(18)
-        val cols = ((dw - u(24)) / u(136)).coerceIn(4, 8)
-        val rows = (gridH / u(150)).coerceIn(2, 6)
-        applyDrawerGrid(cols, rows)
-    }
-
-    /**
-     * Portrait = Android desktop style launcher panel: wide glass sheet sitting right above the
-     * bottom taskbar, search field on top, dense 5-column grid, page dots at the bottom.
-     */
-    private fun layoutDrawerPortrait(w: Int, h: Int, sp: View) {
-        // Android desktop style: a compact launcher popup that grows up from the taskbar's
-        // apps button instead of a full-screen sheet. Rows have a fixed height (no stretching),
-        // and the panel is only as tall as its rows, so the desktop stays visible above it.
-        val bottomEdge = max(h - drawerBarTop + u(10), imeBottom + u(12))
-        val dw = w - u(20)
-        val maxH = h - (statusTop + u(12)) - bottomEdge
-        val searchH = u(52)
-        val pagerTop = u(14) + searchH + u(8)
-        val pagerBottom = u(30)
-        val cols = ((dw - u(16)) / u(86)).coerceIn(4, 6)
-        val cellH = u(98)
-        val keyboard = imeBottom > u(12)
-        val fitRows = ((maxH - pagerTop - pagerBottom - u(8)) / cellH).coerceAtLeast(1)
-        val cap = if (keyboard) fitRows else min(5, ((maxH * 0.68f).toInt() - pagerTop - pagerBottom) / cellH)
-        val rows = min(fitRows, cap).coerceAtLeast(if (keyboard) 1 else 2)
-        val dh = pagerTop + rows * cellH + pagerBottom + u(8)
-        (drawer.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = dw; it.height = dh; it.bottomMargin = bottomEdge
-            it.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            it.leftMargin = 0; it.rightMargin = 0
-            drawer.layoutParams = it
-        }
-        (sp.layoutParams as FrameLayout.LayoutParams).let {
-            it.width = dw - u(28); it.height = searchH
-            it.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            it.topMargin = u(14); it.bottomMargin = 0
-            sp.layoutParams = it
-        }
-        (dots.layoutParams as FrameLayout.LayoutParams).let { it.bottomMargin = u(8); dots.layoutParams = it }
-        (pager.layoutParams as FrameLayout.LayoutParams).let {
-            it.topMargin = pagerTop; it.bottomMargin = pagerBottom; pager.layoutParams = it
-        }
-        applyDrawerGrid(cols, rows)
+        val cols = ((dw - dq(20)) / dq(70)).coerceIn(4, 6)
+        applyDrawerGrid(cols, 0)
     }
 
     private fun applyDrawerGrid(cols: Int, rows: Int) {
-        if (cols != pageCols || rows != pageRows) {
-            pageCols = cols; pageRows = rows
+        if (cols != pageCols) {
+            pageCols = cols
+            (pager.layoutManager as? GridLayoutManager)?.spanCount = cols
             pager.recycledViewPool.clear()
-            pageAdapter.notifyDataSetChanged()
-            curPage = 0; pager.scrollToPosition(0); updateDots()
+            filterDrawer()
         }
     }
 
-    private fun updateDots() {
-        if (!::dots.isInitialized) return
-        val n = pageAdapter.itemCount
-        curPage = curPage.coerceIn(0, n - 1)
-        if (dots.childCount != n) {
-            dots.removeAllViews()
-            for (i in 0 until n) dots.addView(View(this), lp(u(8), u(8)).apply { leftMargin = u(5); rightMargin = u(5) })
-        }
-        for (i in 0 until n) {
-            val d = dots.getChildAt(i)
-            val on = i == curPage
-            d.background = rounded(if (on) 0xF2FFFFFF.toInt() else 0x59FFFFFF, 6)
-            (d.layoutParams as LinearLayout.LayoutParams).width = u(if (on) 22 else 8)
-            d.requestLayout()
-            d.setOnClickListener { pager.smoothScrollToPosition(i); curPage = i; updateDots() }
-        }
-        dots.visibility = if (n > 1) View.VISIBLE else View.INVISIBLE
-    }
+    private fun updateDots() { /* Aluminium launcher scrolls vertically: no page dots */ }
 
     private fun filterDrawer() {
         if (!built) return
         val q = search.text.toString().trim().lowercase()
         val sorted = if (prefs.sortDesc) apps.sortedByDescending { it.label.lowercase() } else apps
-        val allItems: List<Any> = sysApps + sorted
+        val allItems: List<Any> = sorted + sysApps
         drawerItems = if (q.isEmpty()) {
             allItems
         } else {
@@ -1547,13 +1589,16 @@ class MainActivity : Activity() {
             }.toTypedArray()
             val nativeMatches = RustEngine.filterIndices(q, candidates)
             nativeMatches?.toList()?.mapNotNull { index -> allItems.getOrNull(index) }
-                ?: (sysApps.filter { it.label.lowercase().contains(q) } +
-                    sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) })
+                ?: (sorted.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) } +
+                    sysApps.filter { it.label.lowercase().contains(q) })
         }
+        drawerRows = if (q.isEmpty()) {
+            val sugg = prefs.recents.mapNotNull { appMap[it] }.take(pageCols)
+            (if (sugg.isNotEmpty()) sugg + LABEL_ALL else emptyList<Any>()) + drawerItems
+        } else drawerItems
         pageAdapter.notifyDataSetChanged()
         curPage = 0
         pager.scrollToPosition(0)
-        updateDots()
     }
 
     private fun drawerMenu(anchor: View) {
@@ -1561,8 +1606,6 @@ class MainActivity : Activity() {
             (if (prefs.sortDesc) "Urutkan A–Z" else "Urutkan Z–A") to { prefs.sortDesc = !prefs.sortDesc; filterDrawer() },
             "Tambah widget" to { closeAll(); pickWidget() },
             "Ganti wallpaper" to { pickWallpaper() },
-            "Efek kaca (blur wallpaper)" to { enableGlass() },
-            "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
             "Shizuku" to { closeAll(); shizukuDialog() },
             "Jadikan launcher default" to { openSettings(Settings.ACTION_HOME_SETTINGS) },
@@ -1586,7 +1629,7 @@ class MainActivity : Activity() {
         if (s.id != "widgets" && s.id != "help") closeAll()
     }
 
-    private fun dialogTheme() = android.R.style.Theme_DeviceDefault_Dialog_Alert
+    private fun dialogTheme() = if (Ui.dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
 
     private fun helpDialog() {
         AlertDialog.Builder(this, dialogTheme())
@@ -1608,7 +1651,7 @@ class MainActivity : Activity() {
     // ---------- widgets ----------
 
     private fun pickWidget() {
-        if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) openWidgetGallery() else pickAppWidget()
+        openWidgetGallery()
     }
 
     private fun pickAppWidget() {
@@ -1662,275 +1705,82 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- taskbar (reference: floating glass chips) ----------
+    // ---------- taskbar: Aluminium OS shelf ----------
 
-    /** taskbar segment: its own glass chip */
-    private fun chip(): FrameLayout = FrameLayout(this).apply {
-        clipChildren = false
-        glass(this, 0x7A1C2530, u(16), 0x2EFFFFFF)
-    }
-
-    private fun buildTaskbar(usableW: Int, barH: Int, barBottom: Int) {
-        taskbar = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
+    /** full-width solid shelf: launcher + Gemini, pinned apps, divider, open apps — centred */
+    private fun buildTaskbar(usableW: Int, barH: Int, barTop: Int) {
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        taskbar = FrameLayout(this).apply {
+            setBackgroundColor(Al.shelf)
+            elevation = dq(8).toFloat()
+            isClickable = true
+        }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             clipChildren = false
-            clipToPadding = false
+            setPadding(insetL + dq(8), 0, insetR + dq(8), 0)
         }
-        // nav: ≡ ○ ‹
-        val nav = chip()
-        val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        listOf(R.drawable.ic_menu to AccessibilityService.GLOBAL_ACTION_RECENTS,
-            R.drawable.ic_home_circle to AccessibilityService.GLOBAL_ACTION_HOME,
-            R.drawable.ic_back to AccessibilityService.GLOBAL_ACTION_BACK).forEach { (res, act) ->
-            val b = FrameLayout(this)
-            b.addView(iconView(res, 0xFFE9EDF2.toInt()), flp(u(24), u(24), Gravity.CENTER))
-            tap(b, u(8)) { navAction(act) }
-            navRow.addView(b, lp(u(39), barH))
+        val cell = dq(if (portrait) 46 else 44)
+        val chip = dq(if (portrait) 36 else 34)
+        val launcher = FrameLayout(this).apply {
+            contentDescription = "Peluncur"
+            addView(iconView(R.drawable.ic_al_launcher, Al.shelfIcon), flp(dq(22), dq(22), Gravity.CENTER))
+            tap(this, chip / 2) { toggleDrawer() }
+            setOnLongClickListener { openDrawer(true); true }
         }
-        nav.addView(navRow, flp(MATCH, MATCH))
-
-        val searchChip = chip().apply {
-            addView(iconView(R.drawable.ic_search, 0xFFE9EDF2.toInt()), flp(u(24), u(24), Gravity.CENTER))
-            tap(this, u(10)) { openDrawer(true) }
+        appsButton = launcher
+        row.addView(launcher, lp(cell, MATCH))
+        val gemini = FrameLayout(this).apply {
+            contentDescription = "Gemini"
+            val c = FrameLayout(this@MainActivity).apply { background = oval(Al.shelfChip); elevation = dq(1).toFloat() }
+            c.addView(iconView(R.drawable.ic_sparkle, 0xFF4C8DF6.toInt()), flp(dq(18), dq(18), Gravity.CENTER))
+            addView(c, flp(chip, chip, Gravity.CENTER))
+            tap(this, chip / 2) { openAssistant() }
         }
-
-        // media player
-        val media = chip()
-        mediaChip = media
-        val mrow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u(14), 0, u(12), 0) }
-        mediaArt = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xFF3A4654.toInt(), 6) }
-        roundClip(mediaArt, u(6).toFloat())
-        mrow.addView(mediaArt, lp(u(38), u(38)))
-        val mcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        mediaTitle = dtext(14, Color.WHITE, 2).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        mediaArtist = dtext(11, 0xCCD5DCE4.toInt()).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        mcol.addView(mediaTitle)
-        mcol.addView(mediaArtist, lp(WRAP, WRAP).apply { topMargin = u(4) })
-        mrow.addView(mcol, lp(0, WRAP, 1f).apply { leftMargin = u(12); rightMargin = u(8) })
-        fun ctl(res: Int, action: () -> Unit) = iconView(res, Color.WHITE).apply {
-            setPadding(u(5), u(5), u(5), u(5))
-            tap(this, u(14)) { action() }
-        }
-        mrow.addView(ctl(R.drawable.ic_prev) { controller?.transportControls?.skipToPrevious() }, lp(u(32), u(32)))
-        mediaPlay = ctl(R.drawable.ic_pause) { togglePlay() }
-        mrow.addView(mediaPlay, lp(u(32), u(32)).apply { leftMargin = u(2) })
-        mrow.addView(ctl(R.drawable.ic_next) { controller?.transportControls?.skipToNext() }, lp(u(32), u(32)).apply { leftMargin = u(2) })
-        media.addView(mrow, flp(MATCH, MATCH))
-        // thin progress line at the bottom of the chip
-        val track = FrameLayout(this).apply { clipChildren = true }
-        val line = View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 2) }
-        track.addView(line, flp(0, MATCH))
-        media.addView(track, flp(MATCH, max(2, u(3)), Gravity.BOTTOM).apply { leftMargin = u(14); rightMargin = u(14); bottomMargin = u(4) })
-        mediaViews += MediaViews(mediaArt, mediaTitle, mediaArtist, mediaPlay, null, null, null, line)
-        tap(media, u(10)) { toggleMediaPanel() }
-
-        // center: apps button
-        val apps = chip().apply {
-            val inner = FrameLayout(this@MainActivity).apply {
-                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF7AA7F7.toInt(), 0xFF4F82E6.toInt())).apply { cornerRadius = u(9).toFloat() }
-                addView(iconView(R.drawable.ic_grid, Color.WHITE), flp(u(24), u(24), Gravity.CENTER))
-            }
-            addView(inner, flp(u(44), u(42), Gravity.CENTER))
-            tap(this, u(10)) { toggleDrawer() }
-            appsButton = this
-            contentDescription = "Aplikasi"
-        }
-        pressScale(apps, 0.92f)
-
-        // notifications chip
-        val notif = chip().apply {
-            notifIcon2 = ImageView(this@MainActivity).apply { alpha = 0.85f }
-            addView(notifIcon2, flp(u(28), u(28), Gravity.CENTER).apply { leftMargin = u(12) })
-            notifIcon = ImageView(this@MainActivity)
-            addView(notifIcon, flp(u(30), u(30), Gravity.CENTER).apply { rightMargin = u(4) })
-            badge = dtext(11, Color.WHITE, 2).apply {
-                gravity = Gravity.CENTER
-                background = rounded(0xFFE5484D.toInt(), 9)
-                (background as GradientDrawable).cornerRadius = u(10).toFloat()
-                minWidth = u(19)
-                setPadding(u(4), 0, u(4), 0)
-                elevation = u(3).toFloat()
-                visibility = View.GONE
-            }
-            addView(badge, flp(WRAP, u(19), Gravity.TOP or Gravity.END).apply { topMargin = -u(9); rightMargin = -u(4) })
-            tap(this, u(10)) { toggleNotif() }
-        }
-
-        val battery = chip().apply {
-            val r = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            r.addView(iconView(R.drawable.ic_battery_h, Color.WHITE), lp(u(26), u(26)))
-            trayBattery = dtext(14, Color.WHITE, 2).apply { maxLines = 1 }
-            r.addView(trayBattery, lp(WRAP, WRAP).apply { leftMargin = u(5) })
-            addView(r, flp(MATCH, MATCH))
-            tap(this, u(10)) { toggleQs() }
-        }
-
-        val gear = chip().apply {
-            addView(iconView(R.drawable.ic_gear, Color.WHITE), flp(u(24), u(24), Gravity.CENTER))
-            tap(this, u(10)) { toggleQs() }
-            setOnLongClickListener { openSettings(Settings.ACTION_SETTINGS); true }
-        }
-
-        val time = chip()
-        val trow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val tcol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(u(14), 0, u(6), 0)
-        }
-        trayTime = dtext(14, Color.WHITE, 2).apply { maxLines = 1 }
-        trayDate = dtext(11, 0xD9DDE3EA.toInt()).apply { maxLines = 1 }
-        tcol.addView(trayTime)
-        tcol.addView(trayDate, lp(WRAP, WRAP).apply { topMargin = u(5) })
-        tap(tcol, u(10)) { toggleCalendar() }
-        tcol.setOnLongClickListener { closeAll(); openCalendar(); true }
-        trow.addView(tcol, lp(WRAP, MATCH))
-        val collapse = iconView(R.drawable.ic_collapse, 0xFF9EC1FF.toInt()).apply { setPadding(u(6), u(6), u(6), u(6)) }
-        tap(collapse, u(10)) { setTaskbarHidden(true) }
-        trow.addView(collapse, lp(u(36), u(36)).apply { rightMargin = u(6) })
-        time.addView(trow, flp(WRAP, MATCH))
-
-        if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
-            // Portrait: Android-desktop style bottom taskbar — one floating glass bar
-            // [ ≡ ○ ‹ | apps  search  media ......  notif | battery  clock ]
-            val barW = usableW - u(20)
-            val itemH = u(52)
-            fun flat(v: FrameLayout) { v.background = null }
-            listOf(nav, searchChip, notif, battery, gear, time, apps).forEach { flat(it) }
-            // media: compact album-art button only (title/controls live in the media panel)
-            for (i in 1 until mrow.childCount) mrow.getChildAt(i).visibility = View.GONE
-            mrow.setPadding(0, 0, 0, 0); mrow.gravity = Gravity.CENTER
-            track.visibility = View.GONE
-            media.background = null
-            navRow.removeAllViews()
-            listOf(R.drawable.ic_menu to AccessibilityService.GLOBAL_ACTION_RECENTS,
-                R.drawable.ic_home_circle to AccessibilityService.GLOBAL_ACTION_HOME,
-                R.drawable.ic_back to AccessibilityService.GLOBAL_ACTION_BACK).forEach { (res, act) ->
-                val b = FrameLayout(this)
-                b.addView(iconView(res, 0xFFE9EDF2.toInt()), flp(u(22), u(22), Gravity.CENTER))
-                tap(b, u(12)) { navAction(act) }
-                navRow.addView(b, lp(u(40), itemH))
-            }
-            trayDate.visibility = View.GONE
-            tcol.setPadding(u(6), 0, u(10), 0)
-            trow.removeView(collapse)
-            fun divider() = View(this).apply { setBackgroundColor(0x2EFFFFFF) }
-            val timeSample = if (android.text.format.DateFormat.is24HourFormat(this)) "23:59" else "12:59 PM"
-            val timeW = trayTime.paint.measureText(timeSample).toInt() + u(20)
-            val battW = u(26) + u(5) + trayBattery.paint.measureText("100%").toInt() + u(14)
-            val navW = u(120)
-            val gap = u(4)
-            val fixed = u(12) + navW + u(9) + u(56) + gap + u(46) + gap + u(46) + u(9) + battW + timeW + u(12)
-            // the drawer has its own search field, so the taskbar search button gives its
-            // place to pinned / running apps like the Android desktop taskbar
-            val showSearch = false
-            val fixedNoSearch = fixed - (u(46) + gap)
-            val showNotif = fixedNoSearch <= barW
-            val freeW = barW - fixedNoSearch + (if (showNotif) 0 else u(46)) - u(8)
-            taskAppsMax = (freeW / (u(46) + gap)).coerceIn(0, 8)
-            row.orientation = LinearLayout.HORIZONTAL
-            row.gravity = Gravity.CENTER_VERTICAL
-            row.setPadding(u(6), 0, u(6), 0)
-            row.addView(nav, lp(navW, itemH))
-            row.addView(divider(), lp(max(1, u(1)), u(24)).apply { leftMargin = u(4); rightMargin = u(4) })
-            row.addView(apps, lp(u(56), itemH))
-            if (showSearch) row.addView(searchChip, lp(u(46), itemH).apply { leftMargin = gap })
-            row.addView(media, lp(u(46), itemH).apply { leftMargin = gap })
-            mediaArt.layoutParams = (mediaArt.layoutParams as LinearLayout.LayoutParams).apply { width = u(34); height = u(34) }
-            val ta = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                clipChildren = false
-            }
-            taskApps = ta
-            row.addView(ta, lp(0, itemH, 1f).apply { leftMargin = gap })
-            if (showNotif) row.addView(notif, lp(u(46), itemH))
-            row.addView(divider(), lp(max(1, u(1)), u(24)).apply { leftMargin = u(4); rightMargin = u(4) })
-            row.addView(battery, lp(battW, itemH))
-            row.addView(time, lp(timeW, itemH))
-            glass(taskbar, 0x8A121A26.toInt(), u(22), 0x40FFFFFF)
-            taskbar.addView(row, flp(MATCH, u(60), Gravity.BOTTOM))
-            root.addView(taskbar, flp(barW, u(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = barBottom
-            })
-        } else {
-            taskApps = null; taskAppsMax = 0
-            // Landscape: retain the centered horizontal desktop dock.
-            val timeSample = if (android.text.format.DateFormat.is24HourFormat(this)) "23:59" else "12:59 PM"
-            val dateSample = SimpleDateFormat("EEE, M/d", Locale.getDefault()).format(Date())
-            val timeTextW = max(trayTime.paint.measureText(timeSample), trayDate.paint.measureText(dateSample)).toInt() + u(4)
-            val timeW = u(14) + timeTextW + u(6) + u(36) + u(6)
-            val battW = u(12) + u(26) + u(5) + trayBattery.paint.measureText("100%").toInt() + u(14)
-            val avail = usableW - u(60) - u(20)
-            val gap = u(8)
-            val leftItems = mutableListOf<Pair<View, Int>>(nav to u(127), searchChip to u(50), media to u(300))
-            val rightItems = mutableListOf<Pair<View, Int>>(notif to u(50), battery to battW, gear to u(50), time to timeW)
-            val appsW = u(64)
-            fun groupW(l: List<Pair<View, Int>>) = if (l.isEmpty()) 0 else l.sumOf { it.second } + gap * (l.size - 1)
-            fun plainW() = groupW(leftItems) + groupW(rightItems) + appsW + 2 * gap
-            val drops = listOf<() -> Unit>(
-                { leftItems.removeAll { it.first === media } },
-                { leftItems.removeAll { it.first === searchChip } },
-                { rightItems.removeAll { it.first === gear } },
-                { rightItems.removeAll { it.first === battery } },
-                { trayDate.visibility = View.GONE; rightItems.replaceAll { if (it.first === time) time to (timeW - timeTextW + trayTime.paint.measureText(timeSample).toInt() + u(4)) else it } },
-            )
-            var centered = true
-            fun centeredW() = 2 * max(groupW(leftItems), groupW(rightItems)) + appsW + 2 * gap
-            for (d in drops) { if (centeredW() <= avail) break; d() }
-            if (centeredW() > avail) centered = false
-            if (!centered && plainW() > avail) {
-                leftItems.replaceAll { if (it.first === nav) nav to u(80) else it }
-                if (navRow.childCount == 3) navRow.removeViewAt(0)
-            }
-            val sideW = if (centered) max(groupW(leftItems), groupW(rightItems)) else 0
-            val leftBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
-            leftItems.forEachIndexed { i, (v, wv) -> leftBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-            val rightBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL; clipChildren = false }
-            rightItems.forEachIndexed { i, (v, wv) -> rightBox.addView(v, lp(wv, barH).apply { if (i > 0) leftMargin = gap }) }
-            if (centered) {
-                row.addView(leftBox, lp(sideW, MATCH))
-                row.addView(View(this), lp(0, 1, 1f))
-                row.addView(apps, lp(appsW, barH))
-                row.addView(View(this), lp(0, 1, 1f))
-                row.addView(rightBox, lp(sideW, MATCH))
-            } else {
-                row.addView(leftBox, lp(WRAP, MATCH))
-                row.addView(apps, lp(appsW, barH).apply { leftMargin = gap })
-                row.addView(rightBox, lp(WRAP, MATCH))
-            }
-            taskbar.addView(row, flp(MATCH, u(60), Gravity.BOTTOM))
-            root.addView(taskbar, flp(MATCH, u(60), Gravity.BOTTOM).apply {
-                leftMargin = insetL + u(30); rightMargin = insetR + u(30); bottomMargin = barBottom
-            })
-        }
+        row.addView(gemini, lp(cell, MATCH))
+        val ta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
+        taskApps = ta
+        row.addView(ta, lp(WRAP, MATCH))
+        val div = View(this).apply { background = rounded(Al.text2, 1); visibility = View.GONE }
+        taskDivider = div
+        row.addView(div, lp(max(2, dq(1.5f)), dq(18)).apply { leftMargin = dq(8); rightMargin = dq(8) })
+        val tr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
+        taskRunning = tr
+        row.addView(tr, lp(WRAP, MATCH))
+        taskAppsMax = ((usableW - dq(32)) / cell - 3).coerceIn(0, 14)
 
         var downY = 0f
         row.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> downY = e.rawY
-                MotionEvent.ACTION_UP -> if (e.rawY - downY > u(30)) setTaskbarHidden(true)
+                MotionEvent.ACTION_UP -> if (e.rawY - downY > dq(24)) setTaskbarHidden(true)
             }
             true
         }
-        taskbar.elevation = u(10).toFloat()
+        taskbar.setOnLongClickListener {
+            popup(taskbar, listOf(
+                "Sembunyikan taskbar" to { setTaskbarHidden(true) },
+                "Pengaturan Home" to { homeMenu(root.width / 2, taskbar.top) },
+            )); true
+        }
+        taskbar.addView(row, flp(MATCH, barH, Gravity.TOP))
+        root.addView(taskbar, flp(MATCH, barH + navBottom, Gravity.BOTTOM))
     }
 
     private fun buildHandle() {
-        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         handle = FrameLayout(this).apply {
             visibility = View.GONE
             contentDescription = "Tampilkan taskbar"
-            elevation = u(10).toFloat()
+            elevation = dq(10).toFloat()
         }
         handle.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) },
-            flp(u(if (portrait) 96 else 110), max(dp(4), u(7)), Gravity.CENTER))
+            flp(dq(72), max(dp(4), dq(4)), Gravity.CENTER))
         handle.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_UP) setTaskbarHidden(false)
             true
         }
-        root.addView(handle, flp(u(260), max(dp(28), u(40)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
+        root.addView(handle, flp(dq(200), dq(28), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = navBottom })
     }
 
     private fun navAction(action: Int) {
@@ -1952,29 +1802,7 @@ class MainActivity : Activity() {
 
     private fun updateNotifChip(items: List<StatusBarNotification>) {
         if (!built) return
-        val count = items.size
-        badge.text = if (count > 99) "99+" else count.toString()
-        badge.visibility = if (count > 0) View.VISIBLE else View.GONE
-        val pkgs = items.map { it.packageName }.distinct()
-        fun setIcon(iv: ImageView, pkg: String?) {
-            if (pkg == null) { iv.visibility = View.GONE; return }
-            iv.visibility = View.VISIBLE
-            iv.imageTintList = null
-            val a = apps.firstOrNull { it.pkg == pkg }
-            if (a != null) iv.setImageBitmap(a.icon)
-            else runCatching { iv.setImageDrawable(packageManager.getApplicationIcon(pkg)) }
-        }
-        if (pkgs.isEmpty()) {
-            notifIcon.visibility = View.VISIBLE
-            notifIcon.setImageResource(R.drawable.ic_bell)
-            notifIcon.imageTintList = ColorStateList.valueOf(Color.WHITE)
-            notifIcon.setPadding(u(3), u(3), u(3), u(3))
-            notifIcon2.visibility = View.GONE
-        } else {
-            notifIcon.setPadding(0, 0, 0, 0)
-            setIcon(notifIcon, pkgs[0])
-            setIcon(notifIcon2, pkgs.getOrNull(1))
-        }
+        badge.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     // ---------- media ----------
@@ -2056,13 +1884,13 @@ class MainActivity : Activity() {
         val md = c?.metadata
         val playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
         // auto-hide the dock media chip while idle (no active session) so the taskbar stays clean
-        mediaChip?.visibility = if (c == null || md == null) View.GONE else View.VISIBLE
+        mediaChip?.visibility = if (c == null || md == null || !playing) View.GONE else View.VISIBLE
         mediaViews.forEach { v ->
             if (c == null || md == null) {
                 v.title.text = "Tidak ada media"
                 v.artist.text = if (NotifService.enabled(this)) "Putar musik untuk kontrol" else "Ketuk untuk izinkan akses"
                 v.art.setImageResource(R.drawable.ic_music)
-                v.art.imageTintList = ColorStateList.valueOf(0xFFDDE3EA.toInt())
+                v.art.imageTintList = ColorStateList.valueOf(Al.text2)
                 v.art.scaleType = ImageView.ScaleType.CENTER_INSIDE
                 val pad = v.art.layoutParams?.width?.let { it / 4 } ?: u(8)
                 v.art.setPadding(pad, pad, pad, pad)
@@ -2113,10 +1941,10 @@ class MainActivity : Activity() {
     }
 
     private fun mediaButton(res: Int, size: Int, filled: Boolean, action: () -> Unit) = FrameLayout(this).apply {
-        if (filled) background = oval(0xF2FFFFFF.toInt())
-        val iv = iconView(res, if (filled) 0xFF111827.toInt() else Color.WHITE)
+        if (filled) background = oval(Al.accent)
+        val iv = iconView(res, if (filled) Al.onAccent else Al.text)
         addView(iv, flp(size * 45 / 100, size * 45 / 100, Gravity.CENTER))
-        foreground = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, oval(Color.WHITE))
+        foreground = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, oval(Color.WHITE))
         isClickable = true
         setOnClickListener { action() }
         pressScale(this, 0.88f)
@@ -2128,22 +1956,22 @@ class MainActivity : Activity() {
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val artSize = dq(if (big) 84 else 56)
-        val art = ImageView(this).apply { background = rounded(0x33FFFFFF, 14) }
+        val art = ImageView(this).apply { background = rounded(Al.tile, 14) }
         roundClip(art, dq(14).toFloat())
         art.layoutParams = lp(artSize, artSize)
         top.addView(art)
         tap(art, dq(14)) { openMediaApp() }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val title = text(if (big) 17f else 15f, Color.WHITE, 2).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        val artist = text(13f, 0xCCE5E9F0.toInt(), 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val title = text(if (big) 17f else 15f, Al.text, 2).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val artist = text(13f, Al.text2, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         col.addView(title); col.addView(artist, lp(MATCH, WRAP).apply { topMargin = dq(4) })
         top.addView(col, lp(0, WRAP, 1f).apply { leftMargin = dq(14) })
         card.addView(top)
         val seek = SeekBar(this).apply {
             max = 1000
-            progressTintList = ColorStateList.valueOf(Color.WHITE)
-            progressBackgroundTintList = ColorStateList.valueOf(0x55FFFFFF)
-            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            progressTintList = ColorStateList.valueOf(Al.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(Al.tileIcon)
+            thumbTintList = ColorStateList.valueOf(Al.accent)
             splitTrack = false
             setPadding(dq(6), 0, dq(6), 0)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -2160,7 +1988,7 @@ class MainActivity : Activity() {
         }
         card.addView(seek, lp(MATCH, dq(28)).apply { topMargin = dq(12) })
         val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dq(4), 0, dq(4), 0) }
-        val pos = text(11.5f, 0xB3E5E9F0.toInt(), 1); val dur = text(11.5f, 0xB3E5E9F0.toInt(), 1)
+        val pos = text(11.5f, Al.text2, 1); val dur = text(11.5f, Al.text2, 1)
         times.addView(pos, lp(0, WRAP, 1f)); times.addView(dur)
         card.addView(times)
         val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
@@ -2183,7 +2011,7 @@ class MainActivity : Activity() {
             isClickable = true
         }
         mediaPanel.addView(mediaCard(true))
-        root.addView(mediaPanel, FrameLayout.LayoutParams(dq(340), WRAP, Gravity.BOTTOM or Gravity.START))
+        root.addView(mediaPanel, FrameLayout.LayoutParams(dq(340), WRAP, Gravity.TOP or Gravity.END))
     }
 
     private fun toggleMediaPanel() {
@@ -2234,32 +2062,41 @@ class MainActivity : Activity() {
     private fun buildNotifPanel() {
         notifPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-                        elevation = dq(12).toFloat()
-            setPadding(dq(14), dq(16), dq(14), dq(14))
+            elevation = dq(10).toFloat()
+            setPadding(dq(10), dq(10), dq(10), dq(10))
             visibility = View.GONE
             isClickable = true
         }
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dq(6), 0, dq(2), 0) }
-        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text(22f, Ui.TEXT, 2).apply { text = "Notifikasi" })
-        notifDate = text(13f, Ui.TEXT2, 1)
-        titles.addView(notifDate, lp(WRAP, WRAP).apply { topMargin = dq(4) })
-        head.addView(titles, lp(0, WRAP, 1f))
-        head.addView(text(14f, Ui.BLUE, 1).apply {
-            text = "Hapus semua"
-            setPadding(dq(12), dq(8), dq(12), dq(8))
-            background = ripple(Color.TRANSPARENT, 14)
-            setOnClickListener { notifList.removeAllViews(); NotifService.dismissAll(); main.postDelayed({ refreshNotifications() }, 200) }
-        })
-        notifPanel.addView(head)
+        notifDate = TextView(this)
         notifList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(notifList, FrameLayout.LayoutParams(MATCH, WRAP))
         }
-        notifPanel.addView(scroll, lp(MATCH, 0, 1f).apply { topMargin = dq(12) })
-        root.addView(notifPanel, FrameLayout.LayoutParams(dq(380), dq(480), Gravity.BOTTOM or Gravity.END))
+        notifPanel.addView(scroll, lp(MATCH, 0, 1f))
+        // footer (Aluminium): history on the left, clear all on the right
+        val foot = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val hist = FrameLayout(this).apply {
+            background = oval(Al.tile); contentDescription = "Riwayat notifikasi"
+            addView(iconView(R.drawable.ic_history, Al.text), flp(dq(18), dq(18), Gravity.CENTER))
+            tap(this, dq(20)) {
+                closeAll()
+                if (Build.VERSION.SDK_INT >= 30) openIntent(Intent("android.settings.NOTIFICATION_HISTORY"))
+                else openSettings(Settings.ACTION_SETTINGS)
+            }
+        }
+        foot.addView(hist, lp(dq(40), dq(40)))
+        foot.addView(View(this), lp(0, 1, 1f))
+        foot.addView(text(13.5f, Al.text, 1).apply {
+            text = "Hapus semua"
+            gravity = Gravity.CENTER
+            setPadding(dq(16), 0, dq(16), 0)
+            background = ripple(Al.tile, 20, rippleColor = Al.ripple)
+            setOnClickListener { notifList.removeAllViews(); NotifService.dismissAll(); main.postDelayed({ refreshNotifications() }, 200) }
+        }, lp(WRAP, dq(40)))
+        notifPanel.addView(foot, lp(MATCH, WRAP).apply { topMargin = dq(10) })
+        root.addView(notifPanel, FrameLayout.LayoutParams(dq(360), WRAP, Gravity.TOP or Gravity.END))
     }
 
     private val expandedGroups = HashSet<String>()
@@ -2287,7 +2124,7 @@ class MainActivity : Activity() {
             return
         }
         if (controller?.metadata != null) {
-            val mc = mediaCard(false).apply { background = rounded(0x24FFFFFF, 22); setPadding(dq(14), dq(14), dq(14), dq(10)) }
+            val mc = mediaCard(false).apply { background = rounded(Al.card, 22); setPadding(dq(14), dq(14), dq(14), dq(10)) }
             notifMedia = mediaViews.last()
             notifList.addView(mc, lp(MATCH, WRAP).apply { bottomMargin = dq(10) })
             updateMedia()
@@ -2296,7 +2133,7 @@ class MainActivity : Activity() {
             notifList.addView(text(14f, Ui.TEXT2, 1).apply {
                 text = "Tidak ada notifikasi"
                 gravity = Gravity.CENTER
-                setPadding(0, dq(50), 0, dq(50))
+                setPadding(0, dq(36), 0, dq(30))
             }, lp(MATCH, WRAP))
             return
         }
@@ -2307,12 +2144,12 @@ class MainActivity : Activity() {
             if (list.size > 1) {
                 val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dq(6), dq(4), dq(2), dq(6)) }
                 head.addView(text(12.5f, Ui.TEXT2, 2).apply { text = "${appLabel(pkg)} · ${list.size}"; maxLines = 1 }, lp(0, WRAP, 1f))
-                if (list.size > 2) head.addView(text(12.5f, 0xFF8AB4FF.toInt(), 1).apply {
+                if (list.size > 2) head.addView(text(12.5f, Ui.BLUE, 1).apply {
                     text = if (pkg in expandedGroups) "Ciutkan" else "Lihat semua"
                     setPadding(dq(10), dq(4), dq(10), dq(4))
                     setOnClickListener { if (!expandedGroups.remove(pkg)) expandedGroups.add(pkg); refreshNotifications() }
                 })
-                head.addView(text(12.5f, 0xFF8AB4FF.toInt(), 1).apply {
+                head.addView(text(12.5f, Ui.BLUE, 1).apply {
                     text = "Hapus"
                     setPadding(dq(10), dq(4), dq(10), dq(4))
                     setOnClickListener { list.filter { it.isClearable }.forEach { NotifService.dismiss(it.key) } }
@@ -2330,14 +2167,14 @@ class MainActivity : Activity() {
 
     private fun infoCard(title: String, body: String, action: String, onAction: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(0x26FFFFFF, 20)
+        background = rounded(Al.card, 20)
         setPadding(dq(16), dq(14), dq(16), dq(14))
         addView(text(15f, Ui.TEXT, 2).apply { text = title })
         addView(text(13f, Ui.TEXT2).apply { text = body; setLineSpacing(0f, 1.15f) }, lp(MATCH, WRAP).apply { topMargin = dq(6) })
-        addView(text(14f, Ui.WHITE, 1).apply {
+        addView(text(14f, Al.onAccent, 1).apply {
             text = action
             gravity = Gravity.CENTER
-            background = ripple(Ui.BLUE, 14, rippleColor = 0x33FFFFFF)
+            background = ripple(Ui.BLUE, 14, rippleColor = Al.ripple)
             setPadding(dq(16), dq(10), dq(16), dq(10))
             setOnClickListener { onAction() }
         }, lp(WRAP, WRAP).apply { topMargin = dq(12) })
@@ -2365,7 +2202,7 @@ class MainActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = ripple(0x29FFFFFF, 20, 0x1AFFFFFF)
+            background = ripple(Al.card, 22, rippleColor = Al.ripple)
             setPadding(dq(12), dq(12), dq(12), dq(10))
         }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2380,12 +2217,12 @@ class MainActivity : Activity() {
         }, lp(0, WRAP, 1f))
         if (sbn.isClearable) top.addView(text(15f, Ui.TEXT2, 1).apply {
             text = "✕"; gravity = Gravity.CENTER
-            background = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, oval(Color.WHITE))
+            background = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, oval(Color.WHITE))
             setOnClickListener { card.animate().alpha(0f).translationX(card.width.toFloat()).setDuration(160).withEndAction { (card.parent as? ViewGroup)?.removeView(card); NotifService.dismiss(sbn.key) }.start() }
         }, lp(dq(26), dq(26)))
         col.addView(top)
         if (title.isNotEmpty()) col.addView(text(14.5f, Ui.TEXT, 2).apply { text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
-        if (body.isNotEmpty()) col.addView(text(13.5f, 0xE6F2F4F8.toInt()).apply { text = body; maxLines = 4; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.12f) }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
+        if (body.isNotEmpty()) col.addView(text(13.5f, Ui.TEXT).apply { text = body; maxLines = 4; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.12f) }, lp(MATCH, WRAP).apply { topMargin = dq(3) })
         row.addView(col, lp(0, WRAP, 1f).apply { leftMargin = dq(12) })
         largeIcon(n)?.let { d ->
             val li = ImageView(this).apply { setImageDrawable(d); scaleType = ImageView.ScaleType.CENTER_CROP }
@@ -2399,7 +2236,7 @@ class MainActivity : Activity() {
         if (pMax > 0 || indet) {
             val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 isIndeterminate = indet; max = max(1, pMax); progress = ex.getInt(Notification.EXTRA_PROGRESS, 0)
-                progressTintList = ColorStateList.valueOf(0xFF8AB4FF.toInt()); progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+                progressTintList = ColorStateList.valueOf(Ui.BLUE); progressBackgroundTintList = ColorStateList.valueOf(Al.tile)
             }
             card.addView(pb, lp(MATCH, dq(6)).apply { topMargin = dq(10); leftMargin = dq(46) })
         }
@@ -2410,24 +2247,24 @@ class MainActivity : Activity() {
             val ar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dq(40), dq(6), 0, 0) }
             val replyBox = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
-                background = rounded(0x33FFFFFF, 20); setPadding(dq(14), 0, dq(4), 0)
+                background = rounded(Al.tile, 20); setPadding(dq(14), 0, dq(4), 0)
             }
             actions.forEach { a ->
                 val inputs = a.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
-                ar.addView(text(13.5f, 0xFF8AB4FF.toInt(), 2).apply {
+                ar.addView(text(13.5f, Ui.BLUE, 2).apply {
                     text = a.title.toString()
                     maxLines = 1; ellipsize = TextUtils.TruncateAt.END
                     setPadding(dq(10), dq(8), dq(10), dq(8))
-                    background = ripple(Color.TRANSPARENT, 14, rippleColor = 0x30FFFFFF)
+                    background = ripple(Color.TRANSPARENT, 14, rippleColor = Al.ripple)
                     setOnClickListener {
                         if (inputs.isNotEmpty()) {
                             replyBox.removeAllViews()
                             val et = EditText(this@MainActivity).apply {
                                 hint = inputs[0].label ?: "Balas…"
-                                setHintTextColor(0x99FFFFFF.toInt()); setTextColor(Color.WHITE); textSize = 14f
+                                setHintTextColor(Al.text2); setTextColor(Al.text); textSize = 14f
                                 background = null; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
                             }
-                            val send = iconView(R.drawable.ic_next, Color.WHITE).apply {
+                            val send = iconView(R.drawable.ic_next, Al.accent).apply {
                                 setPadding(dq(8), dq(8), dq(8), dq(8)); background = oval(Ui.BLUE)
                             }
                             val doSend = {
@@ -2512,12 +2349,12 @@ class MainActivity : Activity() {
         huView?.let { root.removeView(it) }
         main.removeCallbacks(huHide)
         val wrap = FrameLayout(this).apply { elevation = dq(18).toFloat(); setPadding(dq(4), dq(4), dq(4), dq(4)) }
-        glass(wrap, 0xB3141B24.toInt(), dq(26), 0x40FFFFFF)
+        surface(wrap, Al.panel, dq(26))
         val card = notifCard(sbn) { dismissHeadsUp() }
-        card.background = ripple(Color.TRANSPARENT, 22, rippleColor = 0x1AFFFFFF)
+        card.background = ripple(Color.TRANSPARENT, 22, rippleColor = Al.ripple)
         wrap.addView(card, flp(MATCH, WRAP))
         val w = min(dq(440), root.width - insetL - insetR - dq(24))
-        root.addView(wrap, flp(w, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + dq(10) })
+        root.addView(wrap, flp(w, WRAP, Gravity.TOP or Gravity.END).apply { topMargin = statusTop + sbH + dq(4); rightMargin = insetR + dq(8) })
         huView = wrap
         // swipe up to hide
         var downY = 0f
@@ -2547,119 +2384,156 @@ class MainActivity : Activity() {
 
     // ---------- quick panel (Samsung DeX) ----------
 
+    /** Android 16 / Aluminium large tile: pill with an icon circle, title and state line */
     private fun qsTile(id: String, res: Int, label: String, onLong: (() -> Unit)? = null, action: () -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         contentDescription = label
-        val circle = FrameLayout(context).apply { tag = "c"; background = oval(0x2EFFFFFF) }
-        circle.addView(iconView(res, Ui.BAR_TEXT).apply { tag = "i" }, FrameLayout.LayoutParams(dq(22), dq(22), Gravity.CENTER))
-        circle.foreground = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, oval(Color.WHITE))
-        addView(circle, lp(dq(50), dq(50)))
-        addView(text(11.5f, 0xE6EEF2F7.toInt(), 1).apply {
-            text = label; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-        }, lp(MATCH, WRAP).apply { topMargin = dq(7) })
-        circle.setOnClickListener {
-            circle.scaleX = 0.82f; circle.scaleY = 0.82f
-            springScale(circle, 1f, 500f, 0.4f)
-            action()
-        }
-        if (onLong != null) circle.setOnLongClickListener { onLong(); true }
-        pressScale(circle, 0.9f)
+        tag = "bg"
+        background = rounded(Al.tile, 28)
+        setPadding(dq(6), 0, dq(10), 0)
+        val circle = FrameLayout(context).apply { tag = "c"; background = oval(Al.tileIcon) }
+        circle.addView(iconView(res, Al.text).apply { tag = "i" }, FrameLayout.LayoutParams(dq(20), dq(20), Gravity.CENTER))
+        addView(circle, lp(dq(44), dq(44)))
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(13.5f, Al.text, 1).apply { tag = "t"; text = label; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        col.addView(text(11.5f, Al.text2).apply { tag = "s"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE },
+            lp(MATCH, WRAP).apply { topMargin = dq(2) })
+        addView(col, lp(0, WRAP, 1f).apply { leftMargin = dq(8) })
+        foreground = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, rounded(Color.WHITE, 28))
+        setOnClickListener { springScale(this, 0.96f, 2400f, 1f); postDelayed({ springScale(this, 1f, 420f, 0.6f) }, 50); action() }
+        if (onLong != null) setOnLongClickListener { onLong(); true }
         qsTiles[id] = this
     }
 
-    private fun styleTile(id: String, on: Boolean) {
+    /** small icon-only tile (bottom rows of the Aluminium quick settings) */
+    private fun qsSmall(id: String, res: Int, label: String, action: () -> Unit) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER
+        contentDescription = label
+        tag = "bg"
+        background = rounded(Al.tile, 28)
+        addView(iconView(res, Al.text).apply { tag = "i" }, lp(dq(20), dq(20)))
+        foreground = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, rounded(Color.WHITE, 28))
+        setOnClickListener { action() }
+        setOnLongClickListener { toast(label); true }
+        qsTiles[id] = this
+    }
+
+    private fun styleTile(id: String, on: Boolean, state: String? = null) {
         val t = qsTiles[id] ?: return
-        val c = t.findViewWithTag<FrameLayout>("c")
-        c.background = oval(if (on) 0xFF3E8BFF.toInt() else 0x2EFFFFFF)
-        c.findViewWithTag<ImageView>("i").imageTintList = ColorStateList.valueOf(if (on) Color.WHITE else Ui.BAR_TEXT)
+        t.background = rounded(if (on) Al.accent else Al.tile, 28)
+        t.findViewWithTag<FrameLayout>("c")?.background = oval(if (on) (Al.onAccent and 0x00FFFFFF or 0x2E000000) else Al.tileIcon)
+        t.findViewWithTag<ImageView>("i")?.imageTintList = ColorStateList.valueOf(if (on) Al.onAccent else Al.text)
+        t.findViewWithTag<TextView>("t")?.setTextColor(if (on) Al.onAccent else Al.text)
+        t.findViewWithTag<TextView>("s")?.let { sv ->
+            val st = state ?: if (on) "Aktif" else "Nonaktif"
+            sv.text = st; sv.visibility = View.VISIBLE
+            sv.setTextColor(if (on) (Al.onAccent and 0x00FFFFFF or 0xCC000000.toInt()) else Al.text2)
+        }
     }
 
     private fun headBtn(res: Int, desc: String, action: () -> Unit) = FrameLayout(this).apply {
         contentDescription = desc
-        background = oval(0x26FFFFFF)
-        foreground = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, oval(Color.WHITE))
-        addView(iconView(res, Ui.BAR_TEXT), FrameLayout.LayoutParams(dq(18), dq(18), Gravity.CENTER))
+        foreground = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, oval(Color.WHITE))
+        addView(iconView(res, Al.text), FrameLayout.LayoutParams(dq(20), dq(20), Gravity.CENTER))
         setOnClickListener { action() }
     }
 
     private fun buildQs() {
         qsTiles.clear()
         qsPanel = ScrollView(this).apply {
-            elevation = dq(12).toFloat()
+            elevation = dq(10).toFloat()
             clipToOutline = true
-            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             visibility = View.GONE
             isClickable = true
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dq(18), dq(18), dq(18), dq(16))
+            setPadding(dq(14), dq(10), dq(14), dq(14))
         }
-        // header: time/date left, power + settings right (DeX)
+        // header: edit + settings left, power + chevron right (Aluminium)
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        qsTime = text(24f, Ui.BAR_TEXT, 3)
-        qsDate = text(12.5f, Ui.BAR_TEXT2, 1)
-        tcol.addView(qsTime)
-        tcol.addView(qsDate, lp(WRAP, WRAP).apply { topMargin = dq(3) })
-        head.addView(tcol, lp(0, WRAP, 1f))
-        head.addView(headBtn(R.drawable.ic_power, "Daya") { powerMenu() }, lp(dq(36), dq(36)))
-        head.addView(headBtn(R.drawable.ic_settings, "Pengaturan") { closeAll(); openSettings(Settings.ACTION_SETTINGS) }, lp(dq(36), dq(36)).apply { leftMargin = dq(10) })
+        head.addView(headBtn(R.drawable.ic_pencil, "Edit") { closeAll(); homeMenu(root.width / 2, statusTop + sbH + dq(40)) }, lp(dq(40), dq(40)))
+        head.addView(headBtn(R.drawable.ic_settings, "Setelan") { closeAll(); openSettings(Settings.ACTION_SETTINGS) }, lp(dq(40), dq(40)))
+        head.addView(View(this), lp(0, 1, 1f))
+        val pwr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "Daya"
+            setPadding(dq(8), 0, dq(4), 0)
+            addView(iconView(R.drawable.ic_power, Al.text), lp(dq(22), dq(22)))
+            addView(iconView(R.drawable.ic_chevron_small, Al.text), lp(dq(18), dq(18)).apply { leftMargin = dq(4) })
+            background = ripple(Color.TRANSPARENT, 20, rippleColor = Al.ripple)
+            setOnClickListener { powerMenu() }
+        }
+        head.addView(pwr, lp(WRAP, dq(40)))
         content.addView(head)
+        qsTime = TextView(this); qsDate = TextView(this)
 
-        // 4 x 2 round toggles
+        brightness = AlSlider(this, R.drawable.ic_sun).apply {
+            onChange = { v -> setBrightness(v) }
+            onTapWhenLocked = { askWriteSettings() }
+        }
+        content.addView(brightness, lp(MATCH, dq(46)).apply { topMargin = dq(8) })
+        val vrow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        volume = AlSlider(this, R.drawable.ic_volume).apply {
+            onChange = { v ->
+                val am = getSystemService(AudioManager::class.java)
+                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (v * maxV).toInt(), 0)
+                iconRes = if (v < 0.02f) R.drawable.ic_volume_off else R.drawable.ic_volume
+            }
+        }
+        vrow.addView(volume, lp(0, dq(46), 1f))
+        val vmore = FrameLayout(this).apply {
+            background = oval(Al.accent); contentDescription = "Setelan suara"
+            addView(iconView(R.drawable.ic_more, Al.onAccent), flp(dq(20), dq(20), Gravity.CENTER))
+            foreground = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, oval(Color.WHITE))
+            setOnClickListener { closeAll(); openPanel("android.settings.panel.action.VOLUME", Settings.ACTION_SOUND_SETTINGS) }
+        }
+        vrow.addView(vmore, lp(dq(42), dq(42)).apply { leftMargin = dq(10) })
+        content.addView(vrow, lp(MATCH, WRAP).apply { topMargin = dq(10) })
+
         // with Shizuku the connectivity tiles toggle directly; long-press always opens the settings page
-        val tiles = listOf(
+        val big = listOf(
             qsTile("wifi", R.drawable.ic_wifi, "Wi-Fi", { closeAll(); openSettings(Settings.ACTION_WIFI_SETTINGS) }) {
                 if (!shToggle("wifi", "svc wifi enable", "svc wifi disable")) { closeAll(); openPanel("android.settings.panel.action.WIFI", Settings.ACTION_WIFI_SETTINGS) }
             },
             qsTile("bt", R.drawable.ic_bluetooth, "Bluetooth", { closeAll(); openSettings(Settings.ACTION_BLUETOOTH_SETTINGS) }) {
                 if (!shToggle("bt", "svc bluetooth enable || cmd bluetooth_manager enable", "svc bluetooth disable || cmd bluetooth_manager disable")) { closeAll(); openSettings(Settings.ACTION_BLUETOOTH_SETTINGS) }
             },
-            qsTile("data", R.drawable.ic_signal, "Data", { closeAll(); openSettings(Settings.ACTION_DATA_ROAMING_SETTINGS) }) {
+            qsTile("data", R.drawable.ic_signal, "Data seluler", { closeAll(); openSettings(Settings.ACTION_DATA_ROAMING_SETTINGS) }) {
                 if (!shToggle("data", "svc data enable", "svc data disable")) { closeAll(); openPanel("android.settings.panel.action.INTERNET_CONNECTIVITY", Settings.ACTION_WIRELESS_SETTINGS) }
             },
-            qsTile("plane", R.drawable.ic_plane, "Pesawat", { closeAll(); openSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS) }) {
+            qsTile("plane", R.drawable.ic_plane, "Mode pesawat", { closeAll(); openSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS) }) {
                 if (!shToggle("plane", "cmd connectivity airplane-mode enable", "cmd connectivity airplane-mode disable")) { closeAll(); openSettings(Settings.ACTION_AIRPLANE_MODE_SETTINGS) }
             },
+            qsTile("dnd", R.drawable.ic_moon, "Mode", { openIntent(Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)) }) { toggleDnd() },
             qsTile("torch", R.drawable.ic_flashlight, "Senter") { toggleTorch() },
-            qsTile("rotate", R.drawable.ic_rotate, "Rotasi") { toggleRotation() },
-            qsTile("dnd", R.drawable.ic_moon, "Jgn ganggu", { openIntent(Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)) }) { toggleDnd() },
-            qsTile("wall", R.drawable.ic_image, "Wallpaper") { pickWallpaper() },
-            qsTile("shot", R.drawable.ic_image, "Screenshot") { shizukuOr("Screenshot") { closeAll(); main.postDelayed({ Sh.key(120) }, 450) } },
-            qsTile("lock", R.drawable.ic_power, "Kunci layar") { shizukuOr("Kunci layar") { closeAll(); Sh.key(223) } },
-            qsTile("ff", R.drawable.ic_grid, "Jendela") { toggleFreeformSetting() },
-            qsTile("sh", R.drawable.ic_settings, "Shizuku") { closeAll(); shizukuDialog() },
+            qsTile("rotate", R.drawable.ic_rotate, "Putar otomatis") { toggleRotation() },
+            qsTile("ff", R.drawable.ic_grid, "Mode jendela") { toggleFreeformSetting() },
         )
-        val cols = 4
-        for (r in 0 until 12 / cols) {
+        for (r in 0 until big.size / 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (c in 0 until cols) row.addView(tiles[r * cols + c], lp(0, WRAP, 1f))
-            content.addView(row, lp(MATCH, WRAP).apply { topMargin = dq(if (r == 0) 18 else 14) })
+            row.addView(big[r * 2], lp(0, dq(56), 1f))
+            row.addView(big[r * 2 + 1], lp(0, dq(56), 1f).apply { leftMargin = dq(8) })
+            content.addView(row, lp(MATCH, WRAP).apply { topMargin = dq(if (r == 0) 14 else 8) })
         }
+        val small = listOf(
+            qsSmall("shot", R.drawable.ic_image, "Screenshot") { shizukuOr("Screenshot") { closeAll(); main.postDelayed({ Sh.key(120) }, 450) } },
+            qsSmall("lock", R.drawable.ic_power, "Kunci layar") { shizukuOr("Kunci layar") { closeAll(); Sh.key(223) } },
+            qsSmall("wall", R.drawable.ic_image, "Wallpaper") { pickWallpaper() },
+            qsSmall("sh", R.drawable.ic_settings, "Shizuku") { closeAll(); shizukuDialog() },
+        )
+        val srow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        small.forEachIndexed { i, t -> srow.addView(t, lp(0, dq(52), 1f).apply { if (i > 0) leftMargin = dq(8) }) }
+        content.addView(srow, lp(MATCH, WRAP).apply { topMargin = dq(8) })
 
-        brightness = SliderView(this, R.drawable.ic_sun).apply {
-            fillColor = 0xFF3E8BFF.toInt(); trackColor = 0x2EFFFFFF; iconTint = Color.WHITE
-            onChange = { v -> setBrightness(v) }
-            onTapWhenLocked = { askWriteSettings() }
-        }
-        volume = SliderView(this, R.drawable.ic_volume).apply {
-            fillColor = 0xFF3E8BFF.toInt(); trackColor = 0x2EFFFFFF; iconTint = Color.WHITE
-            onChange = { v ->
-                val am = getSystemService(AudioManager::class.java)
-                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, (v * maxV).toInt(), 0)
-            }
-        }
-        content.addView(View(this).apply { setBackgroundColor(0x1FFFFFFF) }, lp(MATCH, max(1, dq(1))).apply { topMargin = dq(16) })
-        content.addView(brightness, lp(MATCH, dq(38)).apply { topMargin = dq(14) })
-        content.addView(volume, lp(MATCH, dq(38)).apply { topMargin = dq(10) })
-
-        qsBattery = text(12f, Ui.BAR_TEXT2, 1)
-        content.addView(qsBattery, lp(MATCH, WRAP).apply { topMargin = dq(14); leftMargin = dq(4) })
+        qsBattery = text(12f, Al.text2, 1)
+        content.addView(qsBattery, lp(MATCH, WRAP).apply { topMargin = dq(12); leftMargin = dq(6) })
         qsPanel.addView(content, ViewGroup.LayoutParams(MATCH, WRAP))
-        root.addView(qsPanel, FrameLayout.LayoutParams(dq(360), WRAP, Gravity.BOTTOM or Gravity.END))
+        root.addView(qsPanel, FrameLayout.LayoutParams(dq(360), WRAP, Gravity.TOP or Gravity.END))
     }
 
     private fun refreshQs() {
@@ -2667,7 +2541,8 @@ class MainActivity : Activity() {
         val now = Date(); val loc = Locale.getDefault()
         qsTime.text = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(this)) "HH:mm" else "h:mm a", loc).format(now)
         qsDate.text = SimpleDateFormat("EEEE, d MMMM", loc).format(now)
-        styleTile("wifi", runCatching { applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled }.getOrDefault(false))
+        val wifiOn = runCatching { applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled }.getOrDefault(false)
+        styleTile("wifi", wifiOn, if (wifiOn) "Aktif" else "Nonaktif")
         styleTile("bt", runCatching {
             android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
         }.getOrDefault(false))
@@ -2676,7 +2551,8 @@ class MainActivity : Activity() {
         styleTile("torch", torchOn)
         styleTile("rotate", runCatching { Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION) == 1 }.getOrDefault(false))
         val nm = getSystemService(NotificationManager::class.java)
-        styleTile("dnd", nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL)
+        val dndOn = nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
+        styleTile("dnd", dndOn, if (dndOn) "Jangan Ganggu" else "Nonaktif")
         styleTile("wall", false)
         styleTile("shot", false)
         styleTile("lock", false)
@@ -2688,6 +2564,7 @@ class MainActivity : Activity() {
         brightness.value = b / 255f
         val am = getSystemService(AudioManager::class.java)
         volume.value = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        volume.iconRes = if (volume.value < 0.02f) R.drawable.ic_volume_off else R.drawable.ic_volume
         qsBattery.text = if (batteryLevel >= 0) "Baterai $batteryLevel%" + (if (charging) " · mengisi daya" else "") else ""
     }
 
@@ -2707,7 +2584,7 @@ class MainActivity : Activity() {
         fun arrow(rot: Float, delta: Int) = iconView(R.drawable.ic_chevron_down, Ui.BAR_TEXT).apply {
             rotation = rot
             setPadding(dq(8), dq(8), dq(8), dq(8))
-            background = RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), null, oval(Color.WHITE))
+            background = RippleDrawable(ColorStateList.valueOf(Al.ripple), null, oval(Color.WHITE))
             setOnClickListener { calMonth.add(java.util.Calendar.MONTH, delta); renderCalendar() }
         }
         head.addView(arrow(90f, -1), lp(dq(36), dq(36)))
@@ -2715,14 +2592,14 @@ class MainActivity : Activity() {
         calPanel.addView(head)
         calGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         calPanel.addView(calGrid, lp(MATCH, WRAP).apply { topMargin = dq(10) })
-        calPanel.addView(text(13.5f, 0xFF7FB0FF.toInt(), 1).apply {
+        calPanel.addView(text(13.5f, Al.text, 1).apply {
             text = "Buka Kalender"
             gravity = Gravity.CENTER
             setPadding(dq(12), dq(10), dq(12), dq(10))
-            background = ripple(0x1FFFFFFF, 18, rippleColor = 0x30FFFFFF)
+            background = ripple(Al.tile, 18, rippleColor = Al.ripple)
             setOnClickListener { closeAll(); openCalendar() }
         }, lp(MATCH, WRAP).apply { topMargin = dq(12) })
-        root.addView(calPanel, FrameLayout.LayoutParams(dq(320), WRAP, Gravity.BOTTOM or Gravity.END))
+        root.addView(calPanel, FrameLayout.LayoutParams(dq(320), WRAP, Gravity.TOP or Gravity.START))
     }
 
     private fun renderCalendar() {
@@ -2752,9 +2629,9 @@ class MainActivity : Activity() {
                 if (day in 1..days) {
                     val isToday = isThisMonth && day == today
                     val sunday = (first - 1 + i) % 7 + 1 == java.util.Calendar.SUNDAY
-                    cell.addView(text(13.5f, if (isToday) Color.WHITE else if (sunday) 0xFFFF8A80.toInt() else Ui.BAR_TEXT, if (isToday) 2 else 0).apply {
+                    cell.addView(text(13.5f, if (isToday) Al.onAccent else if (sunday) 0xFFE5484D.toInt() else Ui.BAR_TEXT, if (isToday) 2 else 0).apply {
                         text = day.toString(); gravity = Gravity.CENTER
-                        if (isToday) background = oval(0xFF3E8BFF.toInt())
+                        if (isToday) background = oval(Al.accent)
                     }, flp(dq(32), dq(32), Gravity.CENTER))
                 }
                 row.addView(cell, lp(0, dq(38), 1f))
@@ -2848,6 +2725,7 @@ class MainActivity : Activity() {
                 appMap = list.associateBy { it.key }
                 sysIconCache.clear()
                 seedDefaults()
+                seedPins()
                 filterDrawer()
                 refreshDesktop()
                 refreshNotifications()
@@ -2883,50 +2761,43 @@ class MainActivity : Activity() {
 
     private fun showPanel(v: View) {
         v.animate().cancel()
-        val fromTray = v !== drawer
+        listOf(R.id.spring_sx, R.id.spring_sy, R.id.spring_ty).forEach { (v.getTag(it) as? SpringAnimation)?.cancel() }
+        val g = (v.layoutParams as? FrameLayout.LayoutParams)?.gravity ?: Gravity.BOTTOM
+        val fromTop = (g and Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP
         v.visibility = View.VISIBLE
         v.alpha = 0f
-        v.translationY = dq(if (fromTray) 18 else 28).toFloat()
-        v.scaleX = 0.94f; v.scaleY = 0.94f
         val lpw = (v.layoutParams as? FrameLayout.LayoutParams)?.width ?: 0
         val pw = if (v.width > 0) v.width.toFloat() else lpw.coerceAtLeast(0).toFloat()
-        v.pivotX = if (fromTray) pw else pw / 2f
-        if (v === drawer && resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
-            appsButton?.let { b ->
-                val bl = IntArray(2); b.getLocationInWindow(bl)
-                val dl = IntArray(2); v.getLocationInWindow(dl)
-                val left = if (v.width > 0) dl[0] else (root.width - pw.toInt()) / 2
-                v.pivotX = (bl[0] + b.width / 2 - left).toFloat().coerceIn(0f, pw)
-            }
+        v.pivotX = when (g and Gravity.HORIZONTAL_GRAVITY_MASK) { Gravity.END, Gravity.RIGHT -> pw; Gravity.START, Gravity.LEFT -> 0f; else -> pw / 2f }
+        if (v === drawer) appsButton?.let { b ->
+            val bl = IntArray(2); b.getLocationInWindow(bl)
+            val dl = IntArray(2); v.getLocationInWindow(dl)
+            val left = if (v.width > 0) dl[0] else (root.width - pw.toInt()) / 2
+            v.pivotX = (bl[0] + b.width / 2 - left).toFloat().coerceIn(0f, pw)
         }
-        v.pivotY = if (v.height > 0) v.height.toFloat() else dq(400).toFloat()
-        // liquid morph: starts slightly squashed, springs into shape
-        v.scaleX = 0.9f; v.scaleY = 0.82f
-        // hardware layer while it springs in: the glass is rasterised once instead of every frame (G85)
+        v.pivotY = if (fromTop) 0f else if (v.height > 0) v.height.toFloat() else dq(400).toFloat()
+        v.translationY = dq(if (fromTop) -10 else 36).toFloat()
+        v.scaleX = 0.96f; v.scaleY = if (fromTop) 0.94f else 0.97f
         v.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        v.animate().alpha(1f).setDuration(150).setInterpolator(DecelerateInterpolator()).start()
-        spring(v, DynamicAnimation.TRANSLATION_Y, 0f, 520f, 0.78f) { v.setLayerType(View.LAYER_TYPE_NONE, null) }
-        spring(v, DynamicAnimation.SCALE_X, 1f, 480f, 0.66f)
-        spring(v, DynamicAnimation.SCALE_Y, 1f, 420f, 0.6f)
+        v.animate().alpha(1f).setDuration(140).setInterpolator(DecelerateInterpolator()).start()
+        spring(v, DynamicAnimation.TRANSLATION_Y, 0f, 700f, 0.86f) { v.setLayerType(View.LAYER_TYPE_NONE, null) }
+        spring(v, DynamicAnimation.SCALE_X, 1f, 700f, 0.82f)
+        spring(v, DynamicAnimation.SCALE_Y, 1f, 650f, 0.82f)
         scrim.visibility = View.VISIBLE
     }
 
     /** cascade the icons of the current page in (only ~20-40 views, cheap on G85) */
     private fun staggerDrawer() {
-        val page = pager.findViewHolderForAdapterPosition(curPage)?.itemView as? LinearLayout ?: return
         var n = 0
-        for (r in 0 until page.childCount) {
-            val row = page.getChildAt(r) as? LinearLayout ?: continue
-            for (c in 0 until row.childCount) {
-                val v = row.getChildAt(c)
-                if (v.visibility != View.VISIBLE) continue
-                v.animate().cancel()
-                v.alpha = 0f; v.translationY = u(22).toFloat(); v.scaleX = 0.92f; v.scaleY = 0.92f
-                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                    .setStartDelay((40 + min(n, 24) * 10).toLong()).setDuration(260)
-                    .setInterpolator(emphasized).start()
-                n++
-            }
+        for (i in 0 until pager.childCount) {
+            val v = pager.getChildAt(i)
+            if (v.visibility != View.VISIBLE) continue
+            v.animate().cancel()
+            v.alpha = 0f; v.translationY = dq(16).toFloat()
+            v.animate().alpha(1f).translationY(0f)
+                .setStartDelay((30 + min(n, 30) * 7).toLong()).setDuration(220)
+                .setInterpolator(emphasized).start()
+            n++
         }
     }
 
@@ -2934,8 +2805,9 @@ class MainActivity : Activity() {
         if (v.visibility != View.VISIBLE) return
         v.animate().cancel()
         listOf(R.id.spring_sx, R.id.spring_sy, R.id.spring_ty).forEach { (v.getTag(it) as? SpringAnimation)?.cancel() }
-        v.animate().alpha(0f).translationY(dq(14).toFloat()).scaleX(0.94f).scaleY(0.9f)
-            .setDuration(140).setInterpolator(accelerate).withLayer()
+        val fromTop = (((v.layoutParams as? FrameLayout.LayoutParams)?.gravity ?: 0) and Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP
+        v.animate().alpha(0f).translationY(dq(if (fromTop) -8 else 24).toFloat()).scaleX(0.97f).scaleY(0.96f)
+            .setDuration(130).setInterpolator(accelerate).withLayer()
             .withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.translationY = 0f; v.setLayerType(View.LAYER_TYPE_NONE, null) }.start()
     }
 
@@ -3032,35 +2904,49 @@ class MainActivity : Activity() {
     /** Fill the portrait taskbar with pinned apps first, then apps opened this session. */
     private fun refreshTaskApps() {
         val box = taskApps ?: return
-        box.removeAllViews()
-        if (taskAppsMax <= 0 || appMap.isEmpty()) return
-        val pinned = prefs.pinned.filter { it in appMap }
-        val recent = running.toList().asReversed().filter { it in appMap && it !in pinned }
-        val keys = (pinned + recent).take(taskAppsMax)
-        val gap = u(4)
-        keys.forEachIndexed { i, key ->
-            val a = appMap[key] ?: return@forEachIndexed
-            val cell = FrameLayout(this).apply { clipChildren = false; contentDescription = a.label }
+        val run = taskRunning
+        box.removeAllViews(); run?.removeAllViews()
+        if (taskAppsMax <= 0 || appMap.isEmpty()) { taskDivider?.visibility = View.GONE; return }
+        val pinned = prefs.pinned.filter { it in appMap }.take(taskAppsMax)
+        val recent = running.toList().asReversed().filter { it in appMap && it !in pinned }.take(max(0, taskAppsMax - pinned.size))
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val cellW = dq(if (portrait) 46 else 44)
+        val isz = dq(if (portrait) 32 else 30)
+        fun cell(key: String): View? {
+            val a = appMap[key] ?: return null
+            val c = FrameLayout(this).apply { clipChildren = false; contentDescription = a.label }
             val iv = ImageView(this).apply { setImageBitmap(a.icon); scaleType = ImageView.ScaleType.FIT_CENTER }
-            cell.addView(iv, flp(u(36), u(36), Gravity.CENTER).apply { bottomMargin = u(4) })
-            if (key in running) {
-                // running indicator: short pill under the icon
-                cell.addView(View(this).apply { background = rounded(0xE6FFFFFF.toInt(), 3) },
-                    flp(u(12), max(2, u(4)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(3) })
-            }
-            tap(cell, u(12)) { launch(a, iv, false) }
-            cell.setOnLongClickListener {
-                popup(cell, listOf(
+            c.addView(iv, flp(isz, isz, Gravity.CENTER))
+            if (key in running) c.addView(View(this).apply { background = rounded(Al.text2, 2) },
+                flp(dq(8), max(2, dq(2.5f)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dq(3) })
+            tap(c, cellW / 2) { launch(a, iv, false) }
+            c.setOnLongClickListener {
+                popup(c, listOf(
                     "Buka" to { launch(a, iv, false) },
                     "Buka di jendela" to { launch(a, iv, true) },
-                    (if (key in prefs.pinned) "Lepas dari taskbar" else "Sematkan ke taskbar") to { togglePinned(key) },
+                    (if (key in prefs.pinned) "Lepas sematan" else "Sematkan") to { togglePinned(key) },
                     "Info aplikasi" to {
                         openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
                     },
                 )); true
             }
-            box.addView(cell, lp(u(46), MATCH).apply { if (i > 0) leftMargin = gap })
+            return c
         }
+        pinned.forEach { k -> cell(k)?.let { box.addView(it, lp(cellW, MATCH)) } }
+        recent.forEach { k -> cell(k)?.let { run?.addView(it, lp(cellW, MATCH)) } }
+        taskDivider?.visibility = if (recent.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** first Aluminium run: pin the usual Google apps like the Android desktop shelf */
+    private fun seedPins() {
+        if (prefs.alPinsSeeded() || apps.isEmpty()) return
+        prefs.setAlPinsSeeded()
+        if (prefs.pinned.any { it in appMap }) return
+        val wanted = listOf("com.android.chrome", "com.google.android.gm", "com.google.android.calendar",
+            "com.google.android.apps.nbu.files", "com.google.android.documentsui", "com.google.android.youtube",
+            "com.google.android.apps.photos", "com.android.vending", "com.whatsapp", "com.instagram.android")
+        val keys = wanted.mapNotNull { p -> apps.firstOrNull { it.pkg == p }?.key }.distinct().take(7)
+        prefs.pinned = keys.ifEmpty { apps.take(4).map { it.key } }
     }
 
     private fun appMenu(a: AppInfo, anchor: View) {
@@ -3070,7 +2956,7 @@ class MainActivity : Activity() {
             "Buka" to { launch(a, anchor, false) },
             "Buka di jendela" to { launch(a, anchor, true) },
             (if (a.key in desk) "Hapus dari desktop" else "Tambah ke desktop") to { toggleDesktop(a.key) },
-            if (portrait) ((if (a.key in prefs.pinned) "Lepas dari taskbar" else "Sematkan ke taskbar") to { togglePinned(a.key) }) else null,
+            ((if (a.key in prefs.pinned) "Lepas dari taskbar" else "Sematkan ke taskbar") to { togglePinned(a.key) }),
             "Info aplikasi" to {
                 openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.pkg, null)))
             },
@@ -3082,13 +2968,12 @@ class MainActivity : Activity() {
 
     private fun homeMenu(x: Int, y: Int) {
         popupAt(x, y, 0, listOf<Pair<String, () -> Unit>>(
+            "Wallpaper & gaya" to { pickWallpaper() },
+            "Widget" to { pickWidget() },
             "Atur posisi ikon & widget" to { enterEditMode() },
-            "Tambah widget" to { pickWidget() },
             "Ukuran UI (${(prefs.uiScale * 100).roundToInt()}%)" to { pickUiScale() },
-            "Ganti wallpaper" to { pickWallpaper() },
-            "Efek kaca (blur wallpaper)" to { enableGlass() },
-            "Kejernihan kaca" to { closeAll(); pickGlass() },
             "Bentuk ikon" to { closeAll(); pickIconShape() },
+            "Izin wallpaper (efek 3D)" to { enableGlass() },
         ) + threeDMenu() + listOf<Pair<String, () -> Unit>>(
             (if (prefs.desktopLabelsHidden) "Tampilkan label ikon" else "Sembunyikan label ikon") to { closeAll(); prefs.desktopLabelsHidden = !prefs.desktopLabelsHidden; renderHome() },
             (if (prefs.hideStatusBar) "Tampilkan status bar" else "Sembunyikan status bar") to { prefs.hideStatusBar = !prefs.hideStatusBar; applySystemBars() },
@@ -3266,18 +3151,17 @@ class MainActivity : Activity() {
     private fun enterEditMode() {
         if (!built) return
         closeAll()
-        pager.smoothScrollToPosition(0)
         homeGrids.forEach { it.editMode = true }
         editPill?.let { root.removeView(it) }
-        val pill = text(14f, Color.WHITE, 2).apply {
+        val pill = text(14f, Al.onAccent, 1).apply {
             text = "Seret ikon & widget untuk memindah  ·  Selesai"
             gravity = Gravity.CENTER
             setPadding(dq(18), dq(10), dq(18), dq(10))
             elevation = dq(14).toFloat()
             setOnClickListener { exitEditMode() }
         }
-        glass(pill, 0xCC2563EB.toInt(), dq(22), 0x40FFFFFF)
-        root.addView(pill, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + dq(10) })
+        surface(pill, Al.accent, dq(22))
+        root.addView(pill, flp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = statusTop + sbH + dq(6) })
         editPill = pill
         for (g in homeGrids) for (i in 0 until g.childCount) g.getChildAt(i).animate().scaleX(0.94f).scaleY(0.94f).setDuration(160).start()
     }
@@ -3299,22 +3183,22 @@ class MainActivity : Activity() {
     private fun popupAt(x: Int, y: Int, anchorH: Int, items: List<Pair<String, () -> Unit>>) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(if (Ui.dark) 0xF22C2C2E.toInt() else 0xF7FFFFFF.toInt(), 14, Ui.HAIR)
+            background = rounded(Al.menu, 16)
+            setPadding(0, dp(6), 0, dp(6))
         }
         val pw = PopupWindow(box, WRAP, WRAP, true).apply {
-            elevation = dp(20).toFloat()
+            elevation = dp(8).toFloat()
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
             animationStyle = android.R.style.Animation_Dialog
         }
         items.forEachIndexed { i, (label, action) ->
-            if (i > 0) box.addView(View(this).apply { setBackgroundColor(Ui.SEP) }, lp(MATCH, 1))
             val destructive = label.startsWith("Hapus aplikasi")
-            box.addView(text(15f, if (destructive) Ui.RED else Ui.TEXT).apply {
+            box.addView(text(14.5f, if (destructive) Ui.RED else Al.text).apply {
                 text = label
-                minWidth = dp(220)
-                setPadding(dp(16), dp(13), dp(24), dp(13))
-                background = ripple(Color.TRANSPARENT, 0)
+                minWidth = dp(200)
+                setPadding(dp(16), dp(12), dp(24), dp(12))
+                background = ripple(Color.TRANSPARENT, 0, rippleColor = Al.ripple)
                 setOnClickListener { pw.dismiss(); action() }
             })
         }
@@ -3434,7 +3318,7 @@ class MainActivity : Activity() {
         val loc = Locale.getDefault()
         val is24 = android.text.format.DateFormat.is24HourFormat(this)
         trayTime.text = SimpleDateFormat(if (is24) "HH:mm" else "h:mm a", loc).format(now)
-        trayDate.text = SimpleDateFormat("EEE, M/d", loc).format(now)
+        trayDate.text = Al.fmtDate(now)
         notifDate.text = SimpleDateFormat("EEEE, d MMMM", loc).format(now)
         bindLauncherWidgets()
     }
@@ -3442,6 +3326,8 @@ class MainActivity : Activity() {
     private fun updateBattery() {
         if (!built) return
         trayBattery.text = if (batteryLevel >= 0) "$batteryLevel%" else "--"
+        sbBattery?.set(batteryLevel, charging)
+        launcherWidgets.forEach { if (it is GlanceWidget) { it.level = batteryLevel; it.charging = charging; it.tick() } }
         launcherWidgets.forEach { if (it is BatteryWidget) { it.level = batteryLevel; it.charging = charging } }
     }
 
@@ -3466,7 +3352,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private val wallReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = loadBlur()
+        override fun onReceive(c: Context, i: Intent) { loadBlur(); alSig++; if (built) scheduleBuild() }
     }
 
     @Suppress("DEPRECATION")
